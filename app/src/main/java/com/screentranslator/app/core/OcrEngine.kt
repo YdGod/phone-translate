@@ -46,6 +46,15 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
         recognizeRegion(bitmap, if (script in SCRIPTS) listOf(script) else priority.orderedScripts(), region, onProgress)
     }
 
+    /** Check the already-cropped region on each capture without running still-image recovery passes. */
+    internal suspend fun recognizeRegionFrame(crop: Bitmap, screenWidth: Int, screenHeight: Int,
+        script: String): List<ScreenText> = mutex.withLock {
+        val scripts = if (script in SCRIPTS) listOf(script) else priority.orderedScripts()
+        OcrInput.prepare(crop, screenWidth, screenHeight).use { input ->
+            recognizeInput(crop, input, scripts, "full", basePassOnly = true)
+        }
+    }
+
     private suspend fun recognizeRegion(bitmap: Bitmap, scripts: List<String>, region: String,
         onProgress: (suspend (List<ScreenText>) -> Unit)? = null): List<ScreenText> {
         val crop = NormalizedCaptureRegion.decode(region)?.bounds(bitmap.width, bitmap.height)
@@ -70,7 +79,7 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
     }
 
     private suspend fun recognizeInput(bitmap: Bitmap, input: OcrInput, scripts: List<String>, region: String,
-        onProgress: (suspend (List<ScreenText>) -> Unit)? = null): List<ScreenText> {
+        onProgress: (suspend (List<ScreenText>) -> Unit)? = null, basePassOnly: Boolean = false): List<ScreenText> {
         lastScriptOrder = scripts
         val fixedScript = scripts.singleOrNull()
         val area = FrameAnalysis.region(bitmap.width, bitmap.height, region)
@@ -83,8 +92,7 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
         var completed = 0
         var lastFailure: Exception? = null
         var lastProgress: List<ScreenText>? = null
-        // Run only after the stability gate, not for every video frame. Sequential processing
-        // limits memory/CPU and lets a scroll cancel before starting the next recognizer.
+        // Sequential processing limits memory/CPU and lets cancellation stop the next recognizer.
         for (candidateScript in scripts) {
             currentCoroutineContext().ensureActive()
             var succeeded = false
@@ -107,7 +115,7 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
                 val detected = withContext(Dispatchers.Default) { convert(result, input, bitmap, area, candidateScript) }
                 enhancementTrace?.invoke("base/$candidateScript",detected.map { it.first.block to it.first.confidence })
                 val recoveredTogether = mutableSetOf<ScreenText>()
-                if (candidateScript == "japanese") {
+                if (!basePassOnly && candidateScript == "japanese") {
                     val possibleColumns = detected.filter { (candidate, _) ->
                         candidate.block.writingDirection == WritingDirection.VERTICAL &&
                             candidate.confidence < .8f && candidate.block.text.codePoints().filter { VerticalTextRecovery.isCjk(it) }.count() >= 2
@@ -138,7 +146,7 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
                 }
                 for ((candidate, detectedBox) in detected) {
                     if (candidate.block in recoveredTogether) continue
-                    if (candidateScript == "japanese" && recoveryAttempts < 12 && candidate.confidence < .8f &&
+                    if (!basePassOnly && candidateScript == "japanese" && recoveryAttempts < 12 && candidate.confidence < .8f &&
                         candidate.block.writingDirection == WritingDirection.VERTICAL && candidate.block.text.codePoints().filter { VerticalTextRecovery.isCjk(it) }.count() >= 2) {
                         recoveryAttempts++
                         val recovered = try {
@@ -181,6 +189,10 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
             }
         }
         if (completed == 0) throw IllegalStateException("本机文字识别未能启动，请重新开启翻译", lastFailure)
+        if (basePassOnly) {
+            lastEnhancementSummary = "选区跟随 · 基础识别"
+            return mergedBlocks(bitmap, candidates, confirmedVertical, colors, surfaces)
+        }
         var extraPasses = 0
         var extraCandidates = 0
         val views = mutableListOf<OcrCandidate>()

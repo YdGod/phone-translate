@@ -13,18 +13,22 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.IBinder
 import android.os.SystemClock
+import android.util.Size
 import android.provider.Settings
 import android.widget.Toast
 import com.screentranslator.app.capture.AccessibleCaptureSession
 import com.screentranslator.app.core.FrameAnalysis
 import com.screentranslator.app.core.NormalizedCaptureRegion
 import com.screentranslator.app.core.OcrEngine
+import com.screentranslator.app.core.RegionTextGate
+import com.screentranslator.app.core.ScreenText
 import com.screentranslator.app.core.MangaOcrRecognizer
 import com.screentranslator.app.core.StabilityGate
 import com.screentranslator.app.core.TranslationResultSummary
 import com.screentranslator.app.core.RenderingSummary
 import com.screentranslator.app.core.ProgressiveTranslation
 import com.screentranslator.app.core.TranslationMemory
+import com.screentranslator.app.core.offsetFromCrop
 import com.screentranslator.app.data.AppSettings
 import com.screentranslator.app.data.DeepSeekClient
 import com.screentranslator.app.data.SettingsRepository
@@ -50,6 +54,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
     private val client = DeepSeekClient()
     private val offlineClient by lazy { OfflineTranslationClient(this) }
     private val gate = StabilityGate()
+    private val regionText = RegionTextGate()
     private var cleanStableReady = false
     private var receivedFrames = 0
     private var cleanFrames = 0
@@ -63,6 +68,9 @@ class TranslationService : Service(), OverlayController.Callbacks {
     private var lastNoticeAt = 0L
     private var capture: AccessibleCaptureSession? = null
     private var request: Job? = null
+    private var regionScan: Job? = null
+    private var lastRegionFrame = 0
+    private var manualTranslationRunning = false
     private var config = AppSettings()
     private var lastSettingsRead = 0L
     private var panelOpen = false
@@ -76,7 +84,6 @@ class TranslationService : Service(), OverlayController.Callbacks {
     private var restoreStandby = true
     private var lastBitmap: Bitmap? = null
     private var firstFrame = true
-    private var lastSample: IntArray? = null
     private val cache = TranslationMemory()
 
     override fun onCreate() {
@@ -137,18 +144,19 @@ class TranslationService : Service(), OverlayController.Callbacks {
         cleanFrames++
         lastBitmap?.recycle()
         lastBitmap = bitmap
-        val frameAt = SystemClock.elapsedRealtime()
-        lastSample = FrameAnalysis.sample(bitmap, config.region)
-        if (gate.observe(lastSample!!, frameAt)) {
-            request?.cancel(); request = null
-            if (!panelOpen) overlays.clear() else {
-                panelPageChanged = true
-                overlays.hideTranslation()
+        if (!config.autoTranslate || NormalizedCaptureRegion.decode(config.region) == null) {
+            val frameAt = SystemClock.elapsedRealtime()
+            if (gate.observe(FrameAnalysis.sample(bitmap, config.region), frameAt)) {
+                request?.cancel(); request = null
+                if (!panelOpen) overlays.clear() else {
+                    panelPageChanged = true
+                    overlays.hideTranslation()
+                }
+                if (!firstFrame && targetVisible && !panelOpen) setStatus(if (config.autoTranslate) "画面变化，等待停止" else "手动模式 · 点小球翻译")
             }
-            if (!firstFrame && targetVisible && !panelOpen) setStatus(if (config.autoTranslate) "画面变化，等待停止" else "手动模式 · 点小球翻译")
+            cleanStableReady = gate.ready(frameAt, config.stableDelayMs)
         }
         firstFrame = false
-        cleanStableReady = gate.ready(frameAt, config.stableDelayMs)
         updateDiagnostics()
         tick()
     }
@@ -170,32 +178,103 @@ class TranslationService : Service(), OverlayController.Callbacks {
             }
         }
         val bitmap = lastBitmap ?: return
+        val selectedRegion = NormalizedCaptureRegion.decode(config.region)
+        if (config.autoTranslate && selectedRegion != null && !manualRequested) {
+            if (!manualTranslationRunning || request?.isActive != true) scanRegion(bitmap, selectedRegion)
+            return
+        }
         if (request?.isActive == true) return
         // Stability requires two actual clean frames. Re-reading an old bitmap is not proof.
         val shouldRun = (manualRequested && cleanFrames > manualAfterFrame) ||
             (config.autoTranslate && cleanStableReady && gate.ready(now, config.stableDelayMs))
         if (!shouldRun) return
+        val manual = manualRequested
         manualRequested = false
         gate.markSubmitted()
-        val generation = gate.generation
         val settings = config
-        val selectedRegion = NormalizedCaptureRegion.decode(settings.region)
-        if (settings.requiresApiCredentials && (settings.apiKey.isBlank() || settings.model.isBlank())) {
-            setStatus("请在设置中填写 API Key 并选择模型")
-            return
-        }
         val snapshot = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        manualTranslationRunning = manual
+        launchTranslation(settings, selectedRegion, Size(snapshot.width, snapshot.height),
+            recognize = { emit -> ocr.recognizeProgressively(snapshot, settings.region, settings.ocrScript, emit) },
+            release = { snapshot.recycle() }, recordRegionText = manual && settings.autoTranslate && selectedRegion != null)
+    }
+
+    private fun scanRegion(bitmap: Bitmap, region: NormalizedCaptureRegion) {
+        if (cleanFrames <= lastRegionFrame || regionScan?.isCompleted == false) return
+        lastRegionFrame = cleanFrames
+        val settings = config
+        val frameSize = Size(bitmap.width, bitmap.height)
+        val bounds = region.bounds(frameSize.width, frameSize.height)
+        regionScan = scope.launch {
+            try {
+                val started = SystemClock.elapsedRealtime()
+                val cropped = Bitmap.createBitmap(bitmap, bounds.left, bounds.top, bounds.width(), bounds.height())
+                val snapshot = if (cropped === bitmap) bitmap.copy(Bitmap.Config.ARGB_8888, false) else cropped
+                val blocks = try {
+                    ocr.recognizeRegionFrame(snapshot, frameSize.width, frameSize.height, settings.ocrScript)
+                        .map { it.offsetFromCrop(bounds.left, bounds.top) }
+                } finally {
+                    snapshot.recycle()
+                }
+                ensureActive()
+                if (config != settings || panelOpen || !targetVisible || destroyed) return@launch
+                val ocrMs = SystemClock.elapsedRealtime() - started
+                when (regionText.observe(blocks.map { it.text })) {
+                    RegionTextGate.Change.SAME -> Unit
+                    RegionTextGate.Change.CLEARED -> {
+                        replaceRegionText()
+                        recognizedBlocks = 0
+                        translatedBlocks = 0
+                        unchangedBlocks = 0
+                        setStatus("等待选区出现文字")
+                    }
+                    RegionTextGate.Change.CHANGED -> {
+                        replaceRegionText()
+                        launchTranslation(settings, region, frameSize, recognize = { blocks }, priorOcrMs = ocrMs)
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (!destroyed && request?.isActive != true) {
+                    setStatus(error.message?.take(130) ?: "无法识别选区文字")
+                }
+            }
+        }
+    }
+
+    private fun replaceRegionText() {
+        request?.cancel()
+        request = null
+        gate.reset()
+        overlays.clear()
+    }
+
+    private fun launchTranslation(
+        settings: AppSettings,
+        region: NormalizedCaptureRegion?,
+        frameSize: Size,
+        recognize: suspend (suspend (List<ScreenText>) -> Unit) -> List<ScreenText>,
+        release: () -> Unit = {},
+        priorOcrMs: Long? = null,
+        recordRegionText: Boolean = false,
+    ) {
+        val generation = gate.generation
         request = scope.launch {
             try {
-                setStatus("正在识别文字…")
+                if (settings.requiresApiCredentials && (settings.apiKey.isBlank() || settings.model.isBlank())) {
+                    setStatus("请在设置中填写 API Key 并选择模型")
+                    return@launch
+                }
+                setStatus(if (priorOcrMs == null) "正在识别文字…" else "正在翻译选区文字…")
                 recognizedBlocks = 0
                 translatedBlocks = 0
                 unchangedBlocks = 0
                 timingSummary = "正在处理当前画面"
                 updateDiagnostics()
-                var shown = emptyList<com.screentranslator.app.core.ScreenText>()
+                var shown = emptyList<ScreenText>()
                 val result = ProgressiveTranslation(cache).run(
-                    recognize = { emit -> ocr.recognizeProgressively(snapshot, settings.region, settings.ocrScript, emit) },
+                    recognize = recognize,
                     translate = { texts, emit ->
                         when (settings.translationMode) {
                             TranslationMode.AI -> client.translateIncrementally(settings, texts, emit)
@@ -214,7 +293,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                     // Replacements contain only the current OCR selection, so late replies
                     // to retired guesses never cover a corrected paragraph.
                     if (translated != shown) {
-                        overlays.show(translated, snapshot.width, snapshot.height, selectedRegion)
+                        overlays.show(translated, frameSize.width, frameSize.height, region)
                         shown = translated
                     }
                     val summary = TranslationResultSummary.from(translated)
@@ -224,9 +303,10 @@ class TranslationService : Service(), OverlayController.Callbacks {
                     val order = ocr.lastScriptOrder.joinToString("→") { script ->
                         when (script) { "latin" -> "拉丁"; "chinese" -> "中文"; "japanese" -> "日文"; else -> "韩文" }
                     }
-                    timingSummary = "识别顺序 $order\n首批结果 ${progress.firstResultMs?.let { "${it}ms" } ?: "等待中"} · " +
-                        "识别 ${progress.ocrMs?.let { "${it}ms" } ?: "进行中"} · " +
-                        "${settings.translationMode.label}耗时累计 ${progress.requestWaitMs}ms · 整页 ${progress.elapsedMs}ms"
+                    val prior = priorOcrMs ?: 0
+                    timingSummary = "识别顺序 $order\n首批结果 ${progress.firstResultMs?.let { "${it + prior}ms" } ?: "等待中"} · " +
+                        "识别 ${(priorOcrMs ?: progress.ocrMs)?.let { "${it}ms" } ?: "进行中"} · " +
+                        "${settings.translationMode.label}耗时累计 ${progress.requestWaitMs}ms · 整页 ${progress.elapsedMs + prior}ms"
                     updateDiagnostics()
                     if (progress.complete) setStatus(summary.status())
                     else if (summary.changed + summary.unchanged > 0) {
@@ -234,6 +314,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                             if (progress.ocrComplete) "正在翻译剩余文字…" else "正在补查文字…")
                     } else if (summary.recognized > 0) setStatus("正在翻译 ${summary.recognized} 个文字区域…")
                 }
+                if (recordRegionText) regionText.observe(result.blocks.map { it.text })
                 if (result.blocks.isEmpty()) {
                     setStatus("未识别到文字 · 请查看清晰文字页面或调整范围")
                     notice("当前画面未识别到文字。请确认页面有清晰的文字；受保护的页面可能无法捕获。")
@@ -247,7 +328,10 @@ class TranslationService : Service(), OverlayController.Callbacks {
                     // Do not automatically repeat paid or invalid requests on an unchanged page.
                     // Manual action or a new page can retry.
                 }
-            } finally { snapshot.recycle() }
+            } finally {
+                if (gate.generation == generation) manualTranslationRunning = false
+                release()
+            }
         }
     }
 
@@ -270,9 +354,12 @@ class TranslationService : Service(), OverlayController.Callbacks {
 
     private fun invalidatePage(dropFrame: Boolean = false) {
         request?.cancel(); request = null
+        regionScan?.cancel()
+        lastRegionFrame = cleanFrames
+        regionText.reset()
+        manualTranslationRunning = false
         gate.reset()
         cleanStableReady = false
-        lastSample = null
         if (dropFrame) { lastBitmap?.recycle(); lastBitmap = null }
         if (::overlays.isInitialized) overlays.clear()
     }
@@ -280,6 +367,9 @@ class TranslationService : Service(), OverlayController.Callbacks {
     override fun translateOnce() {
         if (::overlays.isInitialized) overlays.showTranslation()
         request?.cancel(); request = null
+        regionScan?.cancel()
+        lastRegionFrame = cleanFrames
+        regionText.reset()
         gate.reset()
         manualRequested = true
         manualAfterFrame = cleanFrames
@@ -305,6 +395,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
         manualRequested = region != null && !config.autoTranslate
         manualAfterFrame = cleanFrames
         val state = when {
+            config.autoTranslate && region != null -> "跟随选区文字"
             config.autoTranslate -> "等待画面稳定"
             manualRequested -> "准备翻译所选区域"
             else -> "可手动翻译"
@@ -321,8 +412,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
 
     override fun onOutsideTouch() {
         if (destroyed || panelOpen || MainActivity.isSettingsVisible) return
-        // Outside touch coordinates may be hidden by Android. Use clean samples of the
-        // selected area to detect changes without interrupting on unrelated gestures.
+        // A custom area already detects its own changes without reacting to unrelated touches.
         if (NormalizedCaptureRegion.decode(config.region) != null) return
         // Only the initial outside DOWN is delivered; subsequent clean frames decide stability.
         invalidatePage()
@@ -333,12 +423,17 @@ class TranslationService : Service(), OverlayController.Callbacks {
         panelOpen = open
         if (open) {
             cleanStableReady = false
+            regionScan?.cancel()
+            lastRegionFrame = cleanFrames
             panelInterruptedRequest = panelInterruptedRequest || request?.isActive == true
             request?.cancel(); request = null
         } else {
             if (panelPageChanged) overlays.clear()
             panelPageChanged = false
-            if (panelInterruptedRequest) gate.retry(SystemClock.elapsedRealtime(), config.stableDelayMs)
+            if (panelInterruptedRequest) {
+                if (config.autoTranslate && NormalizedCaptureRegion.decode(config.region) != null) regionText.reset()
+                else gate.retry(SystemClock.elapsedRealtime(), config.stableDelayMs)
+            }
             panelInterruptedRequest = false
         }
         // Do not resubmit an unchanged, already translated frame merely for closing the menu.
@@ -406,6 +501,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
         statusText = "未开启"
         capture?.close(); capture = null
         request?.cancel()
+        regionScan?.cancel()
         scope.cancel()
         offlineClient.close()
         lastBitmap?.recycle(); lastBitmap = null
