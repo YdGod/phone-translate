@@ -12,7 +12,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -121,10 +120,7 @@ class VerticalTextStripTest {
     }
 
     private fun withManga(action: (Bitmap) -> Unit) {
-        val fixture = listOf(
-            File("src/androidTest/assets/japanese-manga.png"),
-            File("app/src/androidTest/assets/japanese-manga.png"),
-        ).firstOrNull(File::isFile) ?: error("Manga regression fixture is missing")
+        val fixture = privateRegressionFixture("japanese-manga.png")
         val original = requireNotNull(BitmapFactory.decodeFile(fixture.absolutePath))
         val input = OcrInput.prepare(original)
         try {

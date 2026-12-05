@@ -149,6 +149,10 @@ class OcrImageInstrumentation : Instrumentation() {
             com.screentranslator.app.overlay.MultilingualLayoutChecks.run(this)
             return
         }
+        if ("japanese-image-search.png" !in context.assets.list("").orEmpty()) {
+            com.screentranslator.app.overlay.ComicBenchmarkChecks.run(this, false, "ja-pepper-e03-p05", fullColor = true)
+            return
+        }
         val result = Bundle()
         try {
             runBlocking {

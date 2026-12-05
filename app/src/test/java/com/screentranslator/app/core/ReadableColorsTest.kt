@@ -10,7 +10,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -61,8 +60,7 @@ class ReadableColorsTest {
     }
 
     @Test fun actualFineComicLettersUseDarkInkInsteadOfTheOldPaleGray() {
-        val file = listOf(File("src/androidTest/assets/colored-manga.jpg"), File("app/src/androidTest/assets/colored-manga.jpg"))
-            .firstOrNull(File::isFile) ?: error("Color comic fixture is missing")
+        val file = privateRegressionFixture("colored-manga.jpg")
         val image = requireNotNull(BitmapFactory.decodeFile(file.absolutePath))
         try {
             // Ground-truth text regions from the supplied regression fixture, not production rules.

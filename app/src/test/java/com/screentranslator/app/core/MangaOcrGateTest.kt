@@ -201,8 +201,7 @@ class MangaOcrGateTest {
         writingDirection = WritingDirection.VERTICAL)
     private fun candidates(block: ScreenText) = listOf(OcrCandidate(block, "japanese", .45f), OcrCandidate(block, "chinese", .4f))
     private fun withFeedback(test: (Bitmap) -> Unit) {
-        val file = listOf(File("src/androidTest/assets/feedback-outline-1.png"), File("app/src/androidTest/assets/feedback-outline-1.png"))
-            .firstOrNull(File::isFile) ?: error("Missing outlined feedback fixture")
+        val file = privateRegressionFixture("feedback-outline-1.png")
         val image = requireNotNull(BitmapFactory.decodeFile(file.absolutePath))
         try { test(image) } finally { image.recycle() }
     }

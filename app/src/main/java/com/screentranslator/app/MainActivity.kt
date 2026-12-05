@@ -479,6 +479,7 @@ class MainActivity : Activity() {
             downloadModel.isEnabled = HunyuanModel.supportedDevice && !hunyuanModel.installed
             importModel.isEnabled = HunyuanModel.supportedDevice
         }
+        if (::permissionsStatus.isInitialized) refreshSessionState()
     }
 
     private fun validate(settings: AppSettings, requireKey: Boolean = false, requireModel: Boolean = false): Boolean {
@@ -784,18 +785,27 @@ class MainActivity : Activity() {
         }
         val running = TranslationService.isRunning
         val bubbleReady = flow.getBoolean("bubble_enabled", false) && Settings.canDrawOverlays(this)
-        val configured = secret.text.isNotBlank() && model.text.isNotBlank()
+        val selectedMode = selectedTranslationMode()
+        val targetTag = LanguageCatalog.tagFor(languages[language.selectedItemPosition.coerceAtLeast(0)])
+        val configurationHint = when {
+            !selectedMode.supportsTarget(targetTag) -> "请选择当前模式支持的译文语言。"
+            selectedMode == TranslationMode.AI && (secret.text.isBlank() || model.text.isBlank()) ->
+                "请在「服务」页填写接口和模型。"
+            selectedMode == TranslationMode.HUNYUAN && !HunyuanModel.supportedDevice -> "此设备可使用轻量离线翻译。"
+            selectedMode == TranslationMode.HUNYUAN && !hunyuanModel.installed -> "请在「服务」页下载或导入混元模型。"
+            else -> null
+        }
         sessionBadge.text = when {
             running -> "已开启"
             capturePending -> "正在开启"
             !Settings.canDrawOverlays(this) -> "待授权"
-            !configured -> "待配置"
+            configurationHint != null -> "待配置"
             else -> "未开启"
         }
         sessionStatus.text = when {
             running -> TranslationService.statusText
             !Settings.canDrawOverlays(this) -> "请先开启悬浮窗权限。"
-            !configured -> "请在「服务」页填写接口和模型。"
+            configurationHint != null -> configurationHint
             ScreenAccessService.instance == null -> "开始时将引导开启随屏翻无障碍服务。"
             bubbleReady -> "悬浮球已就绪，离开后显示在右侧。"
             else -> "点击开始屏幕翻译以开启。"

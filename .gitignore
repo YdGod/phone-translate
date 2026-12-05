@@ -21,3 +21,12 @@ artifacts/
 *.log
 .DS_Store
 Thumbs.db
+
+# Optional private regression fixtures are kept outside public history.
+/app/src/androidTest/assets/colored-manga.jpg
+/app/src/androidTest/assets/comic-benchmark/
+/app/src/androidTest/assets/display-replay-v046.json
+/app/src/androidTest/assets/feedback-outline-*.png
+/app/src/androidTest/assets/japanese-image-search.png
+/app/src/androidTest/assets/japanese-manga.png
+/app/src/androidTest/assets/missed-outlined-dialogue.png

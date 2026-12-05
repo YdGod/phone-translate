@@ -12,7 +12,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -108,9 +107,7 @@ class DarkVerticalTextStripTest {
     }
 
     private fun withFeedback(action: (Bitmap) -> Unit) {
-        val fixture = listOf(File("src/androidTest/assets/feedback-outline-1.png"),
-            File("app/src/androidTest/assets/feedback-outline-1.png")).firstOrNull(File::isFile)
-            ?: error("Outlined feedback fixture missing")
+        val fixture = privateRegressionFixture("feedback-outline-1.png")
         val bitmap = requireNotNull(BitmapFactory.decodeFile(fixture.absolutePath))
         try { action(bitmap) } finally { bitmap.recycle() }
     }

@@ -12,7 +12,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
@@ -108,8 +107,7 @@ class RealBubbleInteriorTest {
     }
 
     private fun withFixture(name: String, test: (Bitmap) -> Unit) {
-        val file = listOf(File("src/androidTest/assets/$name"), File("app/src/androidTest/assets/$name"))
-            .firstOrNull(File::isFile) ?: error("Missing real color comic fixture: $name")
+        val file = privateRegressionFixture(name)
         val image = requireNotNull(BitmapFactory.decodeFile(file.absolutePath))
         try {
             val before = IntArray(image.width * image.height).also {

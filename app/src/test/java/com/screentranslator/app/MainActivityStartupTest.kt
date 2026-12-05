@@ -62,6 +62,7 @@ class MainActivityStartupTest {
 
     @Test fun offlineModeUsesItsOwnServiceControlsAndPreservesAiSettings() {
         val app = RuntimeEnvironment.getApplication()
+        ShadowSettings.setCanDrawOverlays(true)
         val repository = SettingsRepository(app)
         repository.save(AppSettings(model = "saved-ai-model", translationMode = TranslationMode.AI))
         repository.save(AppSettings(translationMode = TranslationMode.FIREFOX, ocrScript = "japanese"))
@@ -73,6 +74,7 @@ class MainActivityStartupTest {
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             val activity = controller.setup().get()
             val views = descendants(activity.window.decorView).toList()
+            assertTrue(views.filterIsInstance<TextView>().any { it.text.toString() == "开始时将引导开启随屏翻无障碍服务。" })
             val mode = views.filterIsInstance<Spinner>().single { it.adapter.getItem(0) == "AI 翻译" }
             assertEquals("轻量离线 · Firefox", mode.selectedItem)
             views.filterIsInstance<TextView>().single { it.contentDescription == "服务页面" }.performClick()

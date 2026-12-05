@@ -24,7 +24,12 @@ object ProgressiveOcrChecks {
             runBlocking {
                 val report = JSONObject().put("translation", "local stub, not real API latency")
                 val cases = JSONArray()
-                for (asset in listOf("japanese-manga.png", "japanese-image-search.png")) {
+                val privateAssets = listOf("japanese-manga.png", "japanese-image-search.png")
+                val packagedAssets = instrumentation.context.assets.list("").orEmpty()
+                val samples = privateAssets.filter { it in packagedAssets }.ifEmpty {
+                    listOf("fullcolor-benchmark/ja-pepper-e03-p05.jpg")
+                }
+                for (asset in samples) {
                     val bitmap = instrumentation.context.assets.open(asset).use(BitmapFactory::decodeStream)
                     val engine = OcrEngine(mangaOcr = MangaOcrRecognizer(instrumentation.targetContext))
                     try {

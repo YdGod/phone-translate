@@ -214,7 +214,8 @@ object ComicBenchmarkChecks {
             Sample("user-colored", "colored-manga.jpg", "ja", listOf("聞いてくれよ", "さぐりさん"), "User-provided image"),
             Sample("user-lion", "japanese-manga.png", "ja", listOf("余はライオンを捨てた"), "User-provided image"),
         )
-        return regressions + (0 until publicSamples.length()).map { index ->
+        val packagedAssets = runner.context.assets.list("").orEmpty()
+        return regressions.filter { it.asset in packagedAssets } + (0 until publicSamples.length()).map { index ->
             val item = publicSamples.getJSONObject(index)
             val id = item.getString("id")
             val filename = item.getString("filename")

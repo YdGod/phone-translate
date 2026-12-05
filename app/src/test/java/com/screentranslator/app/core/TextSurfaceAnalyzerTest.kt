@@ -12,7 +12,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -79,8 +78,7 @@ class TextSurfaceAnalyzerTest {
     }
 
     @Test fun realMangaRemovesTheRubyAndPreservesTheSlantedBorderAfterScaleAndTranslation() {
-        val file = listOf(File("src/androidTest/assets/japanese-manga.png"), File("app/src/androidTest/assets/japanese-manga.png"))
-            .firstOrNull(File::isFile) ?: error("Manga fixture missing")
+        val file = privateRegressionFixture("japanese-manga.png")
         val source = requireNotNull(BitmapFactory.decodeFile(file.absolutePath))
         try {
             val failures = mutableListOf<String>()

@@ -14,7 +14,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import com.screentranslator.app.overlay.CapturePlacement
 import com.screentranslator.app.overlay.TranslatedTextBlock
-import java.io.File
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -167,8 +166,7 @@ class VerifiedOutlinedSurfaceTest {
     }
 
     private fun withFeedback(action: (Bitmap) -> Unit) {
-        val file = listOf(File("src/androidTest/assets/feedback-outline-1.png"), File("app/src/androidTest/assets/feedback-outline-1.png"))
-            .firstOrNull(File::isFile) ?: error("Missing outlined feedback fixture")
+        val file = privateRegressionFixture("feedback-outline-1.png")
         val image = requireNotNull(BitmapFactory.decodeFile(file.absolutePath))
         try { action(image) } finally { image.recycle() }
     }

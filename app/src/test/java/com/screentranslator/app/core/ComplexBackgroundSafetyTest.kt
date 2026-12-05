@@ -9,7 +9,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import com.screentranslator.app.overlay.CapturePlacement
 import com.screentranslator.app.overlay.TranslatedTextBlock
-import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,7 +34,7 @@ class ComplexBackgroundSafetyTest {
     }
 
     @Test fun realColorCaptionUsesOnlyALocalBackingWhenItsBackgroundCannotBeReconstructed() {
-        val file = listOf(File("src/androidTest/assets/colored-manga.jpg"), File("app/src/androidTest/assets/colored-manga.jpg")).first(File::isFile)
+        val file = privateRegressionFixture("colored-manga.jpg")
         val image = requireNotNull(BitmapFactory.decodeFile(file.absolutePath))
         try {
             val bounds = Rect(539, 172, 623, 377)
