@@ -28,6 +28,8 @@ import com.screentranslator.app.data.AppSettings
 import com.screentranslator.app.data.DeepSeekClient
 import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.data.LanguageCatalog
+import com.screentranslator.app.data.OfflineTranslationClient
+import com.screentranslator.app.data.TranslationMode
 import com.screentranslator.app.overlay.OverlayController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +47,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
     private lateinit var overlays: OverlayController
     private val ocr by lazy { OcrEngine(mangaOcr = MangaOcrRecognizer(this)) }
     private val client = DeepSeekClient()
+    private val offlineClient by lazy { OfflineTranslationClient(this) }
     private val gate = StabilityGate()
     private var cleanStableReady = false
     private var receivedFrames = 0
@@ -96,7 +99,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                 try {
                     startForeground(NOTIFICATION_ID, notification("正在启动屏幕翻译"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
                     val access = ScreenAccessService.instance ?: error("请在系统无障碍设置中开启随屏翻服务")
-                    if (config.apiKey.isBlank() || config.model.isBlank()) error("请先配置 API Key 和模型")
+                    if (config.requiresApiCredentials && (config.apiKey.isBlank() || config.model.isBlank())) error("请先配置 API Key 和模型")
                     overlays = OverlayController(access, this)
                     BubbleService.hide(this)
                     overlays.attach()
@@ -156,6 +159,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
             lastSettingsRead = now
             val updated = repository.load()
             if (updated != config) {
+                if (updated.translationMode != config.translationMode) offlineClient.close()
                 config = updated
                 cache.clear()
                 invalidatePage()
@@ -172,7 +176,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
         gate.markSubmitted()
         val generation = gate.generation
         val settings = config
-        if (settings.apiKey.isBlank() || settings.model.isBlank()) {
+        if (settings.requiresApiCredentials && (settings.apiKey.isBlank() || settings.model.isBlank())) {
             setStatus("请在设置中填写 API Key 并选择模型")
             return
         }
@@ -188,7 +192,14 @@ class TranslationService : Service(), OverlayController.Callbacks {
                 var shown = emptyList<com.screentranslator.app.core.ScreenText>()
                 val result = ProgressiveTranslation(cache).run(
                     recognize = { emit -> ocr.recognizeProgressively(snapshot, settings.region, settings.ocrScript, emit) },
-                    translate = { texts, emit -> client.translateIncrementally(settings, texts, emit) },
+                    translate = { texts, emit ->
+                        when (settings.translationMode) {
+                            TranslationMode.AI -> client.translateIncrementally(settings, texts, emit)
+                            TranslationMode.FIREFOX, TranslationMode.HUNYUAN ->
+                                offlineClient.translate(settings.translationMode, LanguageCatalog.tagFor(settings.targetLanguage),
+                                    texts, settings.ocrScript, emit)
+                        }
+                    },
                 ) { progress ->
                     ensureActive()
                     if (gate.generation != generation || config != settings || panelOpen || !targetVisible || destroyed) {
@@ -211,7 +222,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                     }
                     timingSummary = "识别顺序 $order\n首批结果 ${progress.firstResultMs?.let { "${it}ms" } ?: "等待中"} · " +
                         "识别 ${progress.ocrMs?.let { "${it}ms" } ?: "进行中"} · " +
-                        "接口等待累计 ${progress.requestWaitMs}ms · 整页 ${progress.elapsedMs}ms"
+                        "${settings.translationMode.label}耗时累计 ${progress.requestWaitMs}ms · 整页 ${progress.elapsedMs}ms"
                     updateDiagnostics()
                     if (progress.complete) setStatus(summary.status())
                     else if (summary.changed + summary.unchanged > 0) {
@@ -375,6 +386,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
         capture?.close(); capture = null
         request?.cancel()
         scope.cancel()
+        offlineClient.close()
         lastBitmap?.recycle(); lastBitmap = null
         cache.clear()
         if (restoreStandby && getSharedPreferences("app_flow", MODE_PRIVATE).getBoolean("bubble_enabled", false) &&

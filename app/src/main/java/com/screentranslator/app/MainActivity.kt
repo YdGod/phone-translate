@@ -21,6 +21,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.ArrayAdapter
+import android.widget.AdapterView
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -36,6 +37,8 @@ import com.screentranslator.app.data.AppSettings
 import com.screentranslator.app.data.DeepSeekClient
 import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.data.LanguageCatalog
+import com.screentranslator.app.data.HunyuanModel
+import com.screentranslator.app.data.TranslationMode
 import com.screentranslator.app.ui.AppAppearance
 import com.screentranslator.app.ui.AppearanceTheme
 import com.screentranslator.app.ui.StyleSurfaces
@@ -58,6 +61,16 @@ class MainActivity : Activity() {
     private lateinit var model: EditText
     private lateinit var sourceLanguage: Spinner
     private lateinit var language: Spinner
+    private lateinit var translationMode: Spinner
+    private lateinit var aiCard: LinearLayout
+    private lateinit var offlineCard: LinearLayout
+    private lateinit var localModeTitle: TextView
+    private lateinit var offlineDescription: TextView
+    private lateinit var modelActions: LinearLayout
+    private lateinit var offlineStatus: TextView
+    private lateinit var downloadModel: Button
+    private lateinit var importModel: Button
+    private val hunyuanModel by lazy { HunyuanModel(this) }
     private lateinit var region: Spinner
     private lateinit var automatic: Switch
     private lateinit var blackPanel: Switch
@@ -135,7 +148,7 @@ class MainActivity : Activity() {
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
             minimizeToBubble()
         }
-        if (initialLoadError || repository.credentialReadFailed) {
+        if (initialLoadError || (settings.requiresApiCredentials && repository.credentialReadFailed)) {
             showConnectionStatus("保存的配置暂时无法读取，请重新填写后保存。", true)
         }
         window.decorView.post {
@@ -221,6 +234,7 @@ class MainActivity : Activity() {
         sourceLanguage = spinner(sourceColumn, "原文语言", LanguageCatalog.sourceScripts.values.toList(),
             sourceScripts.indexOf(settings.ocrScript))
         language = spinner(targetColumn, "翻译成", languages, languages.indexOf(settings.targetLanguage))
+        translationMode = spinner(languageCard, "翻译模式", TranslationMode.entries.map { it.label }, settings.translationMode.ordinal)
         languageCard.addView(View(this).apply { setBackgroundColor(borderColor) },
             LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)).apply { topMargin = dp(14); bottomMargin = dp(8) })
         val automaticCard = languageCard
@@ -231,6 +245,7 @@ class MainActivity : Activity() {
         val service = page()
         service.addView(label("翻译服务", 22f, foreground, true), layout(top = 2, bottom = 16))
         val connection = card(service)
+        aiCard = connection
         val serviceHeading = row()
         serviceHeading.addView(label("DeepSeek", 20f, foreground, true), weighted())
         serviceHeading.addView(label("兼容 API", 11f, accentText, true).apply {
@@ -268,10 +283,29 @@ class MainActivity : Activity() {
         connectionStatus = label("可自动读取模型；接口不支持时，也可手动填写。", 12f, secondary)
         connection.addView(connectionStatus, layout(top = 14))
         saveButton = button("保存设置") { saveSettings {
-            showConnectionStatus("设置已保存。运行中的翻译会使用新设置。")
+            if (selectedTranslationMode() == TranslationMode.AI) showConnectionStatus("设置已保存。运行中的翻译会使用新设置。")
             toast("设置已保存")
         } }
-        service.addView(label("密钥加密保存在本机。识别文字会发送至你配置的接口，截图不上传。", 12f, secondary), layout(top = 3))
+        connection.addView(label("密钥加密保存在本机。识别文字会发送至你配置的接口，截图不上传。", 12f, secondary), layout(top = 14))
+        offlineCard = card(service)
+        localModeTitle = label("", 17f, foreground, true)
+        offlineCard.addView(localModeTitle, layout(bottom = 10))
+        offlineDescription = label("", 13f, secondary)
+        offlineCard.addView(offlineDescription)
+        downloadModel = button("下载模型") { prepareHunyuan("正在从魔搭下载模型…") { hunyuanModel.download() } }
+        importModel = button("本地导入") { chooseModelFile() }
+        modelActions = row().apply {
+            addView(downloadModel, weighted())
+            addView(importModel, weighted(left = 8))
+        }
+        offlineCard.addView(modelActions, layout(top = 10))
+        offlineStatus = label("", 12f, secondary)
+        offlineCard.addView(offlineStatus, layout(top = 8))
+        translationMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = refreshTranslationMode()
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        refreshTranslationMode()
 
         val more = page()
         more.addView(label("更多设置", 22f, foreground, true), layout(top = 2, bottom = 16))
@@ -395,7 +429,7 @@ class MainActivity : Activity() {
 
     private fun showUsageGuide() {
         AlertDialog.Builder(this).setTitle("关于随屏翻")
-            .setMessage("先在「服务」中配置接口和模型，再回到「翻译」选择译文语言并开始。\n\n首次使用需要开启悬浮窗和随屏翻无障碍服务。离开配置页后，右侧小球可随时暂停或结束翻译。\n\n「原文语言」默认自动检测拉丁字母和中日韩文字。知道原文语言时，可直接选择对应选项，减少识别耗时。字体会自然换行，原字体和复杂背景暂不能完全还原。\n\n截图在本地识别，仅识别文字发送到你配置的翻译接口。银行等受保护页面可能无法翻译。")
+            .setMessage("在「翻译」选择模式和目标语言。Firefox 已内置日语和英语译中文。混元可在「服务」从魔搭下载或导入本地模型。AI 翻译在「服务」配置接口和模型。\n\n「原文语言」默认自动检测拉丁字母和中日韩文字。知道原文语言时，可直接选择对应选项，减少识别耗时。\n\n首次使用需要开启悬浮窗和随屏翻无障碍服务。离开配置页后，右侧小球可随时暂停或结束翻译。\n\n截图在本地识别。AI 模式把识别文字发给所选接口，两个离线模式都在本机翻译。银行等受保护页面可能无法翻译。")
             .setPositiveButton("知道了", null).show()
     }
 
@@ -419,13 +453,52 @@ class MainActivity : Activity() {
         ocrScript = sourceScripts[sourceLanguage.selectedItemPosition.coerceAtLeast(0)],
         autoTranslate = automatic.isChecked,
         stableDelayMs = (delay.progress + 350).toLong(),
-        region = regions[region.selectedItemPosition.coerceAtLeast(0)]
+        region = regions[region.selectedItemPosition.coerceAtLeast(0)],
+        translationMode = selectedTranslationMode(),
     )
+
+    private fun selectedTranslationMode() = TranslationMode.entries[translationMode.selectedItemPosition.coerceAtLeast(0)]
+
+    private fun refreshTranslationMode() {
+        val mode = selectedTranslationMode()
+        aiCard.visibility = if (mode == TranslationMode.AI) View.VISIBLE else View.GONE
+        offlineCard.visibility = if (mode == TranslationMode.AI) View.GONE else View.VISIBLE
+        localModeTitle.text = mode.label
+        val mixed = mode == TranslationMode.HUNYUAN
+        modelActions.visibility = if (mixed) View.VISIBLE else View.GONE
+        offlineStatus.visibility = if (mixed) View.VISIBLE else View.GONE
+        offlineDescription.text = if (mixed) "混元 Hy-MT2 1.8B 支持日语等语种直译。模型约 462 MB，可从魔搭下载或导入官方 GGUF。"
+            else "已内置日语和英语译中文。安装后可直接断网使用。"
+        if (mixed && !busy) {
+            offlineStatus.text = when {
+                !HunyuanModel.supportedDevice -> "本设备不支持混元，仍可选择轻量离线。"
+                hunyuanModel.installed -> "混元模型已安装，可断网使用。"
+                else -> "混元模型尚未安装。"
+            }
+            offlineStatus.setTextColor(secondary)
+            downloadModel.isEnabled = HunyuanModel.supportedDevice && !hunyuanModel.installed
+            importModel.isEnabled = HunyuanModel.supportedDevice
+        }
+    }
 
     private fun validate(settings: AppSettings, requireKey: Boolean = false, requireModel: Boolean = false): Boolean {
         endpoint.error = null
         secret.error = null
         model.error = null
+        if (!settings.requiresApiCredentials) {
+            if (!settings.translationMode.supportsTarget(LanguageCatalog.tagFor(settings.targetLanguage))) {
+                showPage(0)
+                toast(if (settings.translationMode == TranslationMode.FIREFOX) "轻量离线支持译为中文。" else "混元暂不支持所选目标语言。")
+                return false
+            }
+            if (requireModel && settings.translationMode == TranslationMode.HUNYUAN &&
+                (!HunyuanModel.supportedDevice || !hunyuanModel.installed)) {
+                showPage(1)
+                toast(if (HunyuanModel.supportedDevice) "请先下载或导入混元模型。" else "本设备不支持混元，请选择轻量离线。")
+                return false
+            }
+            return true
+        }
         val uri = runCatching { Uri.parse(settings.baseUrl) }.getOrNull()
         if (uri?.scheme != "https" || uri.host.isNullOrBlank() || uri.userInfo != null || uri.query != null || uri.fragment != null) {
             showPage(1)
@@ -462,7 +535,8 @@ class MainActivity : Activity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                showConnectionStatus("设置未能保存，请重试。", true)
+                if (settings.requiresApiCredentials) showConnectionStatus("设置未能保存，请重试。", true)
+                else toast("设置未能保存，请重试。")
             } finally {
                 setBusy(false)
             }
@@ -523,11 +597,52 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun prepareHunyuan(message: String, prepare: suspend () -> Unit) {
+        if (busy) return
+        scope.launch {
+            setBusy(true)
+            offlineStatus.setTextColor(secondary)
+            offlineStatus.text = message
+            try {
+                prepare()
+                offlineStatus.text = "混元模型已安装，可断网使用。"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                offlineStatus.setTextColor(errorColor)
+                offlineStatus.text = error.message ?: "模型安装失败，请重试。"
+            } finally {
+                offlineStatus.announceForAccessibility(offlineStatus.text)
+                setBusy(false)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun chooseModelFile() {
+        if (busy) return
+        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        startActivityForResult(picker, IMPORT_HUNYUAN)
+    }
+
+    @Deprecated("Uses the Activity document picker")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == IMPORT_HUNYUAN && resultCode == RESULT_OK) {
+            data?.data?.let { uri -> prepareHunyuan("正在校验并导入模型…") { hunyuanModel.importFile(uri) } }
+        }
+    }
+
     private fun setBusy(value: Boolean) {
         busy = value
         appearanceButton.isEnabled = !value
         modelButton.isEnabled = !value
         testButton.isEnabled = !value
+        downloadModel.isEnabled = !value && HunyuanModel.supportedDevice && !hunyuanModel.installed
+        importModel.isEnabled = !value && HunyuanModel.supportedDevice
+        translationMode.isEnabled = !value
+        sourceLanguage.isEnabled = !value
+        language.isEnabled = !value
         saveButton.isEnabled = !value
         endpoint.isEnabled = !value
         secret.isEnabled = !value
@@ -716,6 +831,7 @@ class MainActivity : Activity() {
                     model.setText(saved.model)
                     sourceLanguage.setSelection(sourceScripts.indexOf(saved.ocrScript).coerceAtLeast(0))
                     language.setSelection(languages.indexOf(saved.targetLanguage).coerceAtLeast(0))
+                    translationMode.setSelection(saved.translationMode.ordinal)
                     region.setSelection(regions.indexOf(saved.region).coerceAtLeast(0))
                     automatic.isChecked = saved.autoTranslate
                     delay.progress = (saved.stableDelayMs.toInt() - 350).coerceIn(0, 1150)
@@ -943,6 +1059,7 @@ class MainActivity : Activity() {
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     companion object {
+        private const val IMPORT_HUNYUAN = 212
         const val ACTION_REQUEST_CAPTURE = "com.screentranslator.app.REQUEST_CAPTURE"
         @Volatile var isSettingsVisible: Boolean = false
             private set

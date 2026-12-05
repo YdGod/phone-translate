@@ -8,7 +8,11 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.Spinner
 import android.widget.TextView
+import com.screentranslator.app.data.AppSettings
+import com.screentranslator.app.data.SettingsRepository
+import com.screentranslator.app.data.TranslationMode
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,6 +57,33 @@ class MainActivityStartupTest {
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             controller.setup().pause().stop().start().resume().visible()
             assertTrue(MainActivity.isSettingsVisible)
+        }
+    }
+
+    @Test fun offlineModeUsesItsOwnServiceControlsAndPreservesAiSettings() {
+        val app = RuntimeEnvironment.getApplication()
+        val repository = SettingsRepository(app)
+        repository.save(AppSettings(model = "saved-ai-model", translationMode = TranslationMode.AI))
+        repository.save(AppSettings(translationMode = TranslationMode.FIREFOX, ocrScript = "japanese"))
+        val saved = repository.load()
+        assertEquals(TranslationMode.FIREFOX, saved.translationMode)
+        assertEquals("japanese", saved.ocrScript)
+        assertEquals("saved-ai-model", saved.model)
+
+        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+            val activity = controller.setup().get()
+            val views = descendants(activity.window.decorView).toList()
+            val mode = views.filterIsInstance<Spinner>().single { it.adapter.getItem(0) == "AI 翻译" }
+            assertEquals("轻量离线 · Firefox", mode.selectedItem)
+            views.filterIsInstance<TextView>().single { it.contentDescription == "服务页面" }.performClick()
+            assertTrue(views.filterIsInstance<TextView>().single { it.text.toString().contains("已内置日语") }.isShown)
+            assertFalse(views.filterIsInstance<TextView>().single { it.text.toString() == "下载模型" }.isShown)
+            assertFalse(views.filterIsInstance<EditText>().single { it.text.toString() == "saved-ai-model" }.isShown)
+            val validate = MainActivity::class.java.getDeclaredMethod("validate", AppSettings::class.java,
+                Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+            assertEquals(true, validate.invoke(activity, saved, true, true))
+            assertEquals(false, validate.invoke(activity, saved.copy(translationMode = TranslationMode.AI), true, true))
+            assertEquals(false, validate.invoke(activity, saved.copy(translationMode = TranslationMode.HUNYUAN), true, true))
         }
     }
 

@@ -1,5 +1,20 @@
 package com.screentranslator.app.data
 
+enum class TranslationMode(val label: String) {
+    AI("AI 翻译"), FIREFOX("轻量离线 · Firefox"), HUNYUAN("直译离线 · 混元");
+
+    fun supportsTarget(tag: String): Boolean = when (this) {
+        AI -> true
+        FIREFOX -> tag == "zh-Hans" || tag == "zh-Hant"
+        HUNYUAN -> tag in hunyuanTargets
+    }
+
+    private companion object {
+        val hunyuanTargets = setOf("zh-Hans", "zh-Hant", "en", "ja", "ko", "fr", "de", "es", "it", "pt", "nl",
+            "pl", "tr", "vi", "id", "th", "ru", "uk", "ar", "fa", "he", "hi")
+    }
+}
+
 data class AppSettings(
     val baseUrl: String = "https://api.deepseek.com",
     val apiKey: String = "",
@@ -9,7 +24,10 @@ data class AppSettings(
     val autoTranslate: Boolean = true,
     val stableDelayMs: Long = 650L,
     val region: String = "full",
+    val translationMode: TranslationMode = TranslationMode.FIREFOX,
 ) {
+    val requiresApiCredentials: Boolean get() = translationMode == TranslationMode.AI
+
     // Keep the data class convenient without exposing a credential in accidental debug output.
     override fun toString(): String = "AppSettings(apiKey=<redacted>, modelConfigured=${model.isNotBlank()}, autoTranslate=$autoTranslate)"
 }

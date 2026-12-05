@@ -1,0 +1,19 @@
+Firefox Translations models — Mozilla, Mozilla Public License 2.0
+https://github.com/mozilla/translations
+https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/translations-models-v2/records
+ja → en version 3.1, en → zh-Hans version 3.0. Model components were decompressed and checked against Mozilla's published decompressed SHA-256 values.
+
+Bergamot translator runtime 0.4.16 — Mozilla Public License 2.0
+https://www.npmjs.com/package/@mkljczk/bergamot-translator/v/0.4.16
+https://codeberg.org/mkljczk/bergamot-translator
+The packaged JavaScript defaults to the local model registry and removes two upstream debug messages.
+
+Hy-MT2 1.8B 1.25-bit — Tencent, Apache 2.0
+https://modelscope.cn/models/AngelSlim/Hy-MT2-1.8B-1.25Bit-GGUF
+https://huggingface.co/tencent/Hy-MT2-1.8B-1.25Bit-GGUF/blob/main/LICENSE.txt
+The model is supplied separately by download or local import. The model tensor bytes are preserved when adapting the GGUF type tags.
+
+llama.cpp and ggml STQ1_0 runtime — MIT license
+https://github.com/ggml-org/llama.cpp/pull/22836
+https://github.com/sjl623/llama.cpp/tree/1e411d8f5a1e23525fa3265dfb4bd76265465397
+The source archive at app/src/main/cpp/third_party/llama-stq-source.tar.gz contains the required source subset and upstream license.

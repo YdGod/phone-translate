@@ -1,0 +1,34 @@
+{
+  "jaen": {
+    "model": {
+      "name": "models/jaen/model.jaen.intgemm.alphas.bin",
+      "expectedSha256Hash": "3a603e20bfe1be86071913f9e23ab5129075bc0a8490151020ac4821e4f17302"
+    },
+    "vocab": {
+      "name": "models/jaen/vocab.jaen.spm",
+      "expectedSha256Hash": "5cb217758bae05877bb3f0c2f612e4e7c1e4cb03c10db11f4a47098d7ae62919"
+    },
+    "lex": {
+      "name": "models/jaen/lex.50.50.jaen.s2t.bin",
+      "expectedSha256Hash": "525f412f0d210536c2933c78ae395fa0bf2b5ee6cc5dda61ebc2e79410ebaee4"
+    }
+  },
+  "enzh": {
+    "lex": {
+      "name": "models/enzh/lex.50.50.enzh.s2t.bin",
+      "expectedSha256Hash": "4a5e5827788060f1d718a8132b69440929387514a045796e9b77f935db68c055"
+    },
+    "srcvocab": {
+      "name": "models/enzh/srcvocab.enzh.spm",
+      "expectedSha256Hash": "bd9b65504acc6d9726dd281f7defc2adb7c2c22d0688fe2f84697de25197c8c5"
+    },
+    "trgvocab": {
+      "name": "models/enzh/trgvocab.enzh.spm",
+      "expectedSha256Hash": "aded6993c36e440284d11cec3f6b8aef9c0e43188a772d80be342a713adf223d"
+    },
+    "model": {
+      "name": "models/enzh/model.enzh.intgemm.alphas.bin",
+      "expectedSha256Hash": "4e5accc141373565ddc8fa1565bceaa8d0c3482a82cab8131c719ebcc6c2157c"
+    }
+  }
+}

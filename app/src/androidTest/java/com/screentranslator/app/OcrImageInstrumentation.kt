@@ -9,6 +9,10 @@ import android.os.SystemClock
 import com.screentranslator.app.core.OcrEngine
 import com.screentranslator.app.core.MangaOcrRecognizer
 import com.screentranslator.app.core.ScreenText
+import com.screentranslator.app.data.OfflineTranslationClient
+import com.screentranslator.app.data.HunyuanModel
+import com.screentranslator.app.data.TranslationMode
+import android.net.Uri
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,6 +36,7 @@ class OcrImageInstrumentation : Instrumentation() {
     private var missedOutline = false
     private var verifyOutline = false
     private var benchmarkSample: String? = null
+    private var offlinePhase: String? = null
     override fun onCreate(arguments: Bundle?) {
         multilingual = arguments?.getString("suite") == "multilingual"
         manga = arguments?.getString("suite") == "manga"
@@ -49,11 +54,53 @@ class OcrImageInstrumentation : Instrumentation() {
         missedOutline = arguments?.getString("suite") == "missed_outline"
         verifyOutline = arguments?.getString("verify_outline") == "1"
         benchmarkSample = arguments?.getString("sample")
+        offlinePhase = arguments?.getString("offline_phase")
         super.onCreate(arguments)
         start()
     }
 
     override fun onStart() {
+        offlinePhase?.let { phase ->
+            val result = Bundle()
+            try {
+                runBlocking {
+                    val mode = when (phase) {
+                        "firefox" -> TranslationMode.FIREFOX
+                        "hunyuan" -> {
+                            val model = HunyuanModel(targetContext)
+                            val fixture = File(targetContext.cacheDir, "hunyuan-test.gguf")
+                            check(fixture.isFile) { "Supply the official GGUF in the target app cache before running this phase." }
+                            model.importFile(Uri.fromFile(fixture))
+                            check(model.installed)
+                            TranslationMode.HUNYUAN
+                        }
+                        else -> error("Unknown offline phase: $phase")
+                    }
+                    val client = OfflineTranslationClient(targetContext)
+                    try {
+                        val texts = listOf("これはペンです。", "Please close the door quietly.", "123")
+                        val batches = linkedMapOf<Int, String>()
+                        val translated = client.translate(mode, "zh-Hans", texts) { batches.putAll(it) }
+                        check(translated[0].contains("笔") && translated[1].contains("门")) { "Expected Japanese and English translations into Chinese: $translated" }
+                        check(translated[2] == "123" && batches.values.toList() == translated)
+                        result.putString("translated", translated.joinToString(" | "))
+                        if (mode == TranslationMode.FIREFOX) {
+                            val fixedSource = client.translate(mode, "zh-Hans", listOf("郵便局"), sourceScript = "japanese") { }
+                            check(fixedSource.single().contains("邮局")) { "Fixed Japanese mode must translate a kanji-only label: $fixedSource" }
+                            result.putString("fixed_japanese", fixedSource.single())
+                        }
+                    } finally {
+                        client.close()
+                    }
+                }
+                result.putString("offline_phase", phase)
+                finish(Activity.RESULT_OK, result)
+            } catch (error: Exception) {
+                result.putString("offline_error", error.stackTraceToString())
+                finish(Activity.RESULT_CANCELED, result)
+            }
+            return
+        }
         if (missedOutline) {
             MissedOutlineChecks.run(this, verifyOutline)
             return

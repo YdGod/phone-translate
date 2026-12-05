@@ -76,6 +76,8 @@ class MainAppearanceTest {
     }
 
     @Test fun navigationExposesConnectionAndKeepsItsPageWhenStyleChanges() {
+        RuntimeEnvironment.getApplication().getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE)
+            .edit().putString("translation_mode", "AI").commit()
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             val activity = controller.setup().get()
             showPage(activity, 1)

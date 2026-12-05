@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "com.screentranslator.app"
     compileSdk = 35
+    ndkVersion = "29.0.14206865"
     defaultConfig {
         applicationId = "com.screentranslator.app"
         minSdk = 34
@@ -13,6 +14,15 @@ android {
         versionCode = 17
         versionName = "0.4.9"
         testInstrumentationRunner = "com.screentranslator.app.OcrImageInstrumentation"
+        externalNativeBuild {
+            cmake { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -39,6 +49,7 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
     implementation("com.google.mlkit:text-recognition-korean:16.0.1")
+    implementation("com.google.mlkit:language-id:17.0.6")
     // Official Maven artifact, locally pinned after verifying the published checksum.
     // Kept local so the optional OCR runtime can build without a slow repository retry.
     implementation(files("libs/onnxruntime-android-1.31.1.aar"))

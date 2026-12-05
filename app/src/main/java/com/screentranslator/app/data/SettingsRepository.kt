@@ -32,6 +32,12 @@ class SettingsRepository(context: Context) {
             credentialReadFailed = true
             ""
         }
+        val savedMode = preferences.getString("translation_mode", null)
+        val mode = when (savedMode) {
+            "OFFLINE" -> TranslationMode.FIREFOX
+            null -> if (preferences.contains("model")) TranslationMode.AI else TranslationMode.FIREFOX
+            else -> TranslationMode.entries.firstOrNull { it.name == savedMode } ?: TranslationMode.FIREFOX
+        }
         return AppSettings(
             baseUrl = preferences.getString("base_url", "https://api.deepseek.com").orEmpty(),
             apiKey = apiKey,
@@ -43,21 +49,27 @@ class SettingsRepository(context: Context) {
             autoTranslate = preferences.getBoolean("auto_translate", true),
             stableDelayMs = preferences.getLong("stable_delay_ms", 650L).coerceIn(350L, 3000L),
             region = preferences.getString("region", "full").orEmpty(),
+            translationMode = mode,
         )
     }
 
     fun save(settings: AppSettings) {
         // Encrypt first, so a Keystore error cannot leave a half-written settings record.
-        val encrypted = try {
+        val encrypted = if (settings.requiresApiCredentials) try {
             if (settings.apiKey.isBlank()) "" else encrypt(settings.apiKey.trim())
         } catch (_: Exception) {
             throw IllegalStateException("无法安全保存 API Key，请检查设备锁屏设置后重试。")
-        }
+        } else null
         val saved = preferences.edit()
-            .putString("base_url", settings.baseUrl.trim())
-            .putString("api_key_encrypted", encrypted)
-            .putString("model", settings.model.trim())
+            .apply {
+                if (encrypted != null) {
+                    putString("base_url", settings.baseUrl.trim())
+                    putString("api_key_encrypted", encrypted)
+                    putString("model", settings.model.trim())
+                }
+            }
             .putString("target_language", settings.targetLanguage.trim())
+            .putString("translation_mode", settings.translationMode.name)
             .putString("source_ocr_script", settings.ocrScript)
             .putBoolean("auto_translate", settings.autoTranslate)
             .putLong("stable_delay_ms", settings.stableDelayMs.coerceIn(350L, 3000L))
