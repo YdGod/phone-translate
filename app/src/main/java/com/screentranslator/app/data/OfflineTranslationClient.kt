@@ -34,13 +34,16 @@ internal class OfflineTranslationClient(context: Context) {
         val traditional = target == "zh-Hant"
         val converter = if (traditional) Transliterator.getInstance("Simplified-Traditional")
             else Transliterator.getInstance("Traditional-Simplified")
+        if (sourceScript == "english" || sourceScript == "japanese") {
+            val source = if (sourceScript == "english") "en" else "ja"
+            return translateBlocks(texts, onBatch) { converter.transliterate(firefox.translate(source, it)) }
+        }
         val identifier = LanguageIdentification.getClient()
         val japaneseContext = texts.any(::hasKana)
         try {
             return translateBlocks(texts, onBatch) { text ->
                 val hasHan = text.codePoints().anyMatch { script(it) == Character.UnicodeScript.HAN }
                 when {
-                    sourceScript == "japanese" -> converter.transliterate(firefox.translate("ja", text))
                     sourceScript == "chinese" -> converter.transliterate(text)
                     sourceScript == "korean" -> text
                     hasKana(text) || (japaneseContext && hasHan && text.codePoints().filter(Character::isLetter)
@@ -59,6 +62,10 @@ internal class OfflineTranslationClient(context: Context) {
     }
 
     private suspend fun translateHunyuan(target: String, texts: List<String>, onBatch: suspend (Map<Int, String>) -> Unit): List<String> =
+        withHunyuanTranslator(target) { translateBlocks(texts, onBatch, it) }
+
+    /** Keeps the mapped model alive for the caller's translation session. */
+    suspend fun <T> withHunyuanTranslator(target: String, use: suspend (suspend (String) -> String) -> T): T =
         withContext(Dispatchers.Default) {
             if (!TranslationMode.HUNYUAN.supportsTarget(target)) throw TranslationApiException("混元离线暂不支持该目标语言。")
             if (!model.installed) throw TranslationApiException("请在「服务」下载或导入混元模型。")
@@ -74,7 +81,7 @@ internal class OfflineTranslationClient(context: Context) {
                 val handle = HunyuanNative.open(model.file.absolutePath, Runtime.getRuntime().availableProcessors())
                 check(handle != 0L)
                 try {
-                    translateBlocks(texts, onBatch) { text ->
+                    use { text ->
                         val chunks = textChunks(text)
                         chunks.map { chunk ->
                             currentCoroutineContext().ensureActive()

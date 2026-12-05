@@ -11,8 +11,8 @@ android {
         applicationId = "com.screentranslator.app"
         minSdk = 34
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.4.11"
+        versionCode = 20
+        versionName = "0.4.12"
         testInstrumentationRunner = "com.screentranslator.app.OcrImageInstrumentation"
         externalNativeBuild {
             cmake { abiFilters += listOf("arm64-v8a", "x86_64") }
@@ -45,6 +45,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
@@ -53,6 +54,7 @@ dependencies {
     // Official Maven artifact, locally pinned after verifying the published checksum.
     // Kept local so the optional OCR runtime can build without a slow repository retry.
     implementation(files("libs/onnxruntime-android-1.31.1.aar"))
+    implementation(files("libs/sherpa-onnx-2.0.3-voice.aar", "libs/moonshine-voice-0.1.6-voice.aar"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

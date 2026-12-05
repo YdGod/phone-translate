@@ -45,6 +45,7 @@ import com.screentranslator.app.data.captureRegionLabel
 import com.screentranslator.app.data.captureRegionPresets
 import com.screentranslator.app.ui.AppAppearance
 import com.screentranslator.app.ui.StyleSurfaces
+import com.screentranslator.app.voice.SpeechLanguage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,8 +83,10 @@ class MainActivity : Activity() {
     private lateinit var connectionStatus: TextView
     private lateinit var sessionStatus: TextView
     private lateinit var sessionBadge: TextView
+    private lateinit var sessionTitle: TextView
     private lateinit var permissionsStatus: TextView
     private lateinit var start: Button
+    private lateinit var voice: Button
     private lateinit var stop: Button
     private lateinit var modelButton: Button
     private lateinit var testButton: Button
@@ -154,6 +157,8 @@ class MainActivity : Activity() {
             if (isFinishing || isDestroyed) return@post
             if (intent.action == ACTION_REQUEST_CAPTURE) {
                 handleCaptureRequest(intent)
+            } else if (intent.action == ACTION_OPEN_VOICE_SETTINGS) {
+                showVoiceTranslationSettings(intent)
             } else if (!flow.getBoolean("onboarding_seen", false)) {
                 flow.edit().putBoolean("onboarding_seen", true).apply()
                 requestFloatingPermissions()
@@ -210,9 +215,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(4), 0, dp(4))
         }
-        sessionCopy.addView(label("屏幕翻译", 20f, foreground, true).apply {
+        sessionTitle = label("屏幕翻译", 20f, foreground, true).apply {
             isAccessibilityHeading = true
-        }, layout())
+        }
+        sessionCopy.addView(sessionTitle, layout())
         sessionBadge = label("未开启", 12f, accent, true).apply {
             setPadding(dp(8), dp(3), dp(8), dp(3))
             background = rounded(appearance.surface, 6, appearance.accentBorder)
@@ -229,10 +235,12 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(dp(88), dp(88)))
         sessionCard.addView(sessionHeader, layout())
         start = button("开始屏幕翻译", primary = true) { beginStart() }.apply { textSize = 16f; minHeight = dp(52) }
+        voice = button("语音翻译") { openVoiceSetup() }.apply { minHeight = dp(52) }
         stop = button("停止") { stopTranslation() }
         sessionCard.addView(row().apply {
             addView(start, weighted())
-            addView(stop, weighted(left = 8, weight = .45f))
+            addView(voice, weighted(left = 8, weight = .75f))
+            addView(stop, weighted(left = 8, weight = .5f))
         }, layout(top = 10))
         val languageCard = card(home)
         val languageRow = row().apply { gravity = Gravity.TOP }
@@ -453,12 +461,18 @@ class MainActivity : Activity() {
         if (::permissionsStatus.isInitialized) refreshSessionState()
     }
 
-    private fun validate(settings: AppSettings, requireKey: Boolean = false, requireModel: Boolean = false): Boolean {
+    private fun validate(settings: AppSettings, requireKey: Boolean = false, requireModel: Boolean = false): Boolean =
+        validate(settings, requireKey, requireModel, allowVoiceTranscriptTarget = false)
+
+    private fun validate(settings: AppSettings, requireKey: Boolean, requireModel: Boolean,
+                         allowVoiceTranscriptTarget: Boolean): Boolean {
         endpoint.error = null
         secret.error = null
         model.error = null
         if (!settings.requiresApiCredentials) {
-            if (!settings.translationMode.supportsTarget(LanguageCatalog.tagFor(settings.targetLanguage))) {
+            val target = LanguageCatalog.tagFor(settings.targetLanguage)
+            val voiceTranscriptTarget = allowVoiceTranscriptTarget && SpeechLanguage.fromCode(target) != null
+            if (!settings.translationMode.supportsTarget(target) && !voiceTranscriptTarget) {
                 showPage(0)
                 toast(if (settings.translationMode == TranslationMode.FIREFOX) "轻量离线支持译为中文。" else "混元暂不支持所选目标语言。")
                 return false
@@ -493,10 +507,14 @@ class MainActivity : Activity() {
         return true
     }
 
-    private fun saveSettings(requireCredentials: Boolean = false, onSaved: () -> Unit) {
+    private fun saveSettings(requireCredentials: Boolean = false, onSaved: () -> Unit) =
+        saveSettings(requireCredentials, allowVoiceTranscriptTarget = false, onSaved = onSaved)
+
+    private fun saveSettings(requireCredentials: Boolean, allowVoiceTranscriptTarget: Boolean,
+                             onSaved: () -> Unit) {
         if (busy) return
         val settings = collectSettings()
-        if (!validate(settings, requireCredentials, requireCredentials)) return
+        if (!validate(settings, requireCredentials, requireCredentials, allowVoiceTranscriptTarget)) return
         scope.launch {
             setBusy(true)
             var saved = false
@@ -642,6 +660,18 @@ class MainActivity : Activity() {
         beginStart()
     }
 
+    private fun openVoiceSetup() {
+        if (busy) return
+        val launch = { startActivity(VoiceSetupActivity.launchIntent(this)) }
+        if (VoiceTranslationService.running || collectSettings() == loadedSettings) launch()
+        else saveSettings(requireCredentials = false, allowVoiceTranscriptTarget = true, onSaved = launch)
+    }
+
+    private fun showVoiceTranslationSettings(request: Intent) {
+        request.action = null
+        showPage(if (request.getBooleanExtra(EXTRA_VOICE_SERVICES_PAGE, false)) 1 else 0)
+    }
+
     private fun requestFloatingPermissions() {
         captureAfterPermissions = false
         requestOverlayPermission()
@@ -743,14 +773,17 @@ class MainActivity : Activity() {
     }
 
     private fun stopTranslation() {
-        if (TranslationService.isRunning) {
-            startService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_STOP))
-            stop.isEnabled = false
-            sessionStatus.text = "正在停止…"
-            stop.postDelayed({ if (!isDestroyed) refreshSessionState() }, 400)
-        } else {
-            refreshSessionState()
+        when {
+            TranslationService.isRunning -> startService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_STOP))
+            VoiceTranslationService.running -> stopService(Intent(this, VoiceTranslationService::class.java))
+            else -> {
+                refreshSessionState()
+                return
+            }
         }
+        stop.isEnabled = false
+        sessionStatus.text = "正在停止…"
+        stop.postDelayed({ if (!isDestroyed) refreshSessionState() }, 400)
     }
 
     private fun refreshSessionState() {
@@ -760,6 +793,7 @@ class MainActivity : Activity() {
             return
         }
         val running = TranslationService.isRunning
+        val voiceRunning = VoiceTranslationService.running
         val bubbleReady = flow.getBoolean("bubble_enabled", false) && Settings.canDrawOverlays(this)
         val selectedMode = selectedTranslationMode()
         val targetTag = LanguageCatalog.tagFor(languages[language.selectedItemPosition.coerceAtLeast(0)])
@@ -772,7 +806,7 @@ class MainActivity : Activity() {
             else -> null
         }
         sessionBadge.text = when {
-            running -> "已开启"
+            running || voiceRunning -> "已开启"
             capturePending -> "正在开启"
             !Settings.canDrawOverlays(this) -> "待授权"
             configurationHint != null -> "待配置"
@@ -780,6 +814,7 @@ class MainActivity : Activity() {
         }
         sessionStatus.text = when {
             running -> TranslationService.statusText
+            voiceRunning -> VoiceTranslationService.statusText.ifBlank { "正在听取声音并显示翻译字幕。" }
             capturePending -> "正在启动屏幕翻译…"
             !Settings.canDrawOverlays(this) -> "请先开启悬浮窗权限。"
             configurationHint != null -> configurationHint
@@ -787,15 +822,21 @@ class MainActivity : Activity() {
             bubbleReady -> "悬浮球已就绪，离开后显示在右侧。"
             else -> "点击开始屏幕翻译以开启。"
         }
+        sessionTitle.text = if (voiceRunning) "语音翻译" else "屏幕翻译"
         sessionStatus.setTextColor(secondary)
         start.isEnabled = !running && !capturePending && !busy
         start.text = when {
             running -> "翻译运行中"
             capturePending -> "正在开启…"
+            voiceRunning -> "返回屏幕翻译"
             else -> "开始屏幕翻译"
         }
-        stop.isEnabled = running
-        stop.visibility = if (running) View.VISIBLE else View.GONE
+        if (::voice.isInitialized) {
+            voice.isEnabled = !busy && !capturePending
+            voice.visibility = if (voiceRunning) View.GONE else View.VISIBLE
+        }
+        stop.isEnabled = running || voiceRunning
+        stop.visibility = if (running || voiceRunning) View.VISIBLE else View.GONE
         val overlay = if (Settings.canDrawOverlays(this)) "悬浮窗已授权" else "悬浮窗待授权"
         val notification = if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) "通知已授权" else "通知未开启"
         val access = if (ScreenAccessService.instance != null) "无障碍已开启" else "翻译需开启无障碍"
@@ -806,7 +847,7 @@ class MainActivity : Activity() {
         super.onResume()
         isSettingsVisible = true
         leavingForSystemUi = false
-        BubbleService.hide(this)
+        if (!VoiceTranslationService.running) BubbleService.hide(this)
         blackPanel.isChecked = repository.blackPanelEmbedding
         // Sync floating-menu range changes independently of drafts in unrelated settings.
         val draft = collectSettings()
@@ -858,6 +899,8 @@ class MainActivity : Activity() {
         setIntent(intent)
         if (intent.action == ACTION_REQUEST_CAPTURE) {
             window.decorView.post { if (!isFinishing && !isDestroyed) handleCaptureRequest(intent) }
+        } else if (intent.action == ACTION_OPEN_VOICE_SETTINGS) {
+            showVoiceTranslationSettings(intent)
         }
     }
 
@@ -880,6 +923,7 @@ class MainActivity : Activity() {
         closingApp = true
         flow.edit().putBoolean("bubble_enabled", false).apply()
         BubbleService.hide(this)
+        stopService(Intent(this, VoiceTranslationService::class.java))
         if (TranslationService.isRunning) {
             startService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_EXIT))
         }
@@ -1058,6 +1102,8 @@ class MainActivity : Activity() {
     companion object {
         private const val IMPORT_HUNYUAN = 212
         const val ACTION_REQUEST_CAPTURE = "com.screentranslator.app.REQUEST_CAPTURE"
+        internal const val ACTION_OPEN_VOICE_SETTINGS = "com.screentranslator.app.OPEN_VOICE_SETTINGS"
+        internal const val EXTRA_VOICE_SERVICES_PAGE = "open_voice_services_page"
         @Volatile var isSettingsVisible: Boolean = false
             private set
         private const val REQUEST_NOTIFICATIONS = 1002

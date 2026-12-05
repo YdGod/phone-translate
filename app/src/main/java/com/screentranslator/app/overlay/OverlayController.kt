@@ -20,6 +20,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.util.Log
+import com.screentranslator.app.VoiceSetupActivity
 import com.screentranslator.app.core.NormalizedCaptureRegion
 import com.screentranslator.app.core.ScreenText
 import com.screentranslator.app.core.RenderingSummary
@@ -211,6 +212,12 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         }
         addButton(content, "查看完整译文") { showTranscript() }
         divider(content)
+        addButton(content, "语音翻译", quiet = true) {
+            closePanel()
+            runCatching { service.startActivity(VoiceSetupActivity.launchIntent(service)) }.onFailure {
+                Toast.makeText(service, "未能打开语音翻译，请从随屏翻首页进入。", Toast.LENGTH_LONG).show()
+            }
+        }
         addButton(content, "设置 / 更换模型", quiet = true) { closePanel(); callbacks.openSettings() }
         addButton(content, "结束屏幕翻译", quiet = true, destructive = true) { closePanel(); callbacks.stop() }
         addButton(content, "收起", quiet = true) { closePanel() }

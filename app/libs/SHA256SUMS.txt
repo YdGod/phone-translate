@@ -1,1 +1,3 @@
 d4d50660300ed2c4f38ffdfd5ab5bfa3a22f995f282dda24f42ea3ea55467b49  onnxruntime-android-1.31.1.aar
+3ade693d6a9737916446c0749725fb55b6c24c4968fbc57d7fac8df277773d17  sherpa-onnx-2.0.3-voice.aar
+c90e2aca568b04913f278e699f96171632d9d6430d4d64645ecf8e66f77937f0  moonshine-voice-0.1.6-voice.aar

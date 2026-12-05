@@ -14,7 +14,6 @@ import android.graphics.Bitmap
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Size
-import android.provider.Settings
 import android.widget.Toast
 import com.screentranslator.app.capture.AccessibleCaptureSession
 import com.screentranslator.app.core.FrameAnalysis
@@ -118,6 +117,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                         shouldInvalidateOnTargetScroll = { NormalizedCaptureRegion.decode(config.region) == null })
                     isRunning = true
                     capture!!.start()
+                    stopService(Intent(this, VoiceTranslationService::class.java))
                     setStatus("请打开要翻译的应用")
                     // Screenshots omit our overlay; periodic settings refresh never hides it.
                     scope.launch {
@@ -506,8 +506,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
         offlineClient.close()
         lastBitmap?.recycle(); lastBitmap = null
         cache.clear()
-        if (restoreStandby && getSharedPreferences("app_flow", MODE_PRIVATE).getBoolean("bubble_enabled", false) &&
-            Settings.canDrawOverlays(this) && !MainActivity.isSettingsVisible) {
+        if ((restoreStandby || VoiceTranslationService.running) && !MainActivity.isSettingsVisible) {
             BubbleService.show(this)
         }
         if (::overlays.isInitialized) overlays.detach()

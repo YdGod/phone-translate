@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Canvas
@@ -48,10 +50,33 @@ class BubbleService : Service() {
     private var bubble: BubbleView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var menu: View? = null
+    private var voiceMenuStatus: TextView? = null
     private var regionSelector: RegionSelectionOverlay? = null
     private val settings by lazy { SettingsRepository(this) }
     private var destroyed = false
     private val appearance = AppAppearance
+    private var previousVoiceRunning = false
+    private val voiceStatusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val running = VoiceTranslationService.running
+            if (running == previousVoiceRunning) {
+                if (running) voiceMenuStatus?.text = voiceStatusLabel()
+                return
+            }
+            previousVoiceRunning = running
+            bubble?.contentDescription = bubbleDescription(running)
+            if (menu != null) {
+                closeMenu()
+                showMenu()
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        previousVoiceRunning = VoiceTranslationService.running
+        registerReceiver(voiceStatusReceiver, IntentFilter(VoiceTranslationService.ACTION_STATUS_CHANGED), Context.RECEIVER_NOT_EXPORTED)
+    }
 
     private val healthCheck = object : Runnable {
         override fun run() {
@@ -134,7 +159,7 @@ class BubbleService : Service() {
             y = (bounds.top + bounds.height() / 3).coerceIn(bounds.top, maxOf(bounds.top, bounds.bottom - size))
         }
         val view = BubbleView(context).apply {
-            contentDescription = "随屏翻待机悬浮球，点击展开，拖动移动"
+            contentDescription = bubbleDescription(VoiceTranslationService.running)
             isFocusable = true
         }
         var downX = 0f
@@ -188,6 +213,7 @@ class BubbleService : Service() {
             val manager = windowManager ?: return
             val theme = appearance
             val region = settings.captureRegion
+            val voiceRunning = VoiceTranslationService.running
             val content = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(20), dp(20), dp(20), dp(14))
@@ -200,27 +226,39 @@ class BubbleService : Service() {
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             }, LinearLayout.LayoutParams(0, -2, 1f))
             header.addView(TextView(context).apply {
-                text = "待机"
+                text = if (voiceRunning) "语音翻译" else "待机"
                 textSize = 11f
                 setTextColor(theme.accent)
                 setPadding(dp(10), dp(6), dp(10), dp(6))
                 background = rounded(theme.accentSurface, theme.buttonRadius)
             })
             content.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
-            content.addView(TextView(context).apply {
-                text = "尚未开始翻译\n翻译范围 · ${captureRegionLabel(region)}"
+            val status = TextView(context).apply {
+                text = if (voiceRunning) voiceStatusLabel()
+                    else "尚未开始翻译\n翻译范围 · ${captureRegionLabel(region)}"
                 textSize = 13f
                 setTextColor(theme.secondary)
                 setLineSpacing(dp(3).toFloat(), 1f)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 background = rounded(theme.surfaceAlt, theme.buttonRadius)
-            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-            addButton(content, "开启翻译", primary = true) { openMain(requestCapture = true) }
-            addButton(content, "框选翻译区域") { showRegionSelector() }
-            if (region != "full") addButton(content, "恢复全屏") {
-                settings.captureRegion = "full"
-                closeMenu()
-                showMenu()
+            }
+            voiceMenuStatus = status.takeIf { voiceRunning }
+            content.addView(status, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            if (voiceRunning) {
+                addButton(content, "返回屏幕翻译", primary = true) { openMain(requestCapture = true) }
+                addButton(content, "结束语音翻译", destructive = true) {
+                    closeMenu()
+                    stopService(Intent(this, VoiceTranslationService::class.java))
+                }
+            } else {
+                addButton(content, "开启翻译", primary = true) { openMain(requestCapture = true) }
+                addButton(content, "语音翻译") { openVoiceSetup() }
+                addButton(content, "框选翻译区域") { showRegionSelector() }
+                if (region != "full") addButton(content, "恢复全屏") {
+                    settings.captureRegion = "full"
+                    closeMenu()
+                    showMenu()
+                }
             }
             addButton(content, "打开设置") { openMain(requestCapture = false) }
             content.addView(View(context).apply { setBackgroundColor(theme.border) },
@@ -320,10 +358,23 @@ class BubbleService : Service() {
         }
     }
 
+    private fun openVoiceSetup() {
+        closeMenu()
+        runCatching { startActivity(VoiceSetupActivity.launchIntent(this)) }.onFailure {
+            toast(this, "未能打开语音翻译，请从随屏翻首页进入。")
+        }
+    }
+
+    private fun bubbleDescription(voiceRunning: Boolean) =
+        if (voiceRunning) "随屏翻语音悬浮球，点击展开，拖动移动" else "随屏翻待机悬浮球，点击展开，拖动移动"
+
+    private fun voiceStatusLabel() = VoiceTranslationService.statusText.ifBlank { "正在听取声音" }
+
     private fun settingsIntent() = Intent(this, MainActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
     private fun closeMenu() {
+        voiceMenuStatus = null
         val old = menu ?: return
         menu = null
         runCatching { windowManager?.removeView(old) }
@@ -392,6 +443,7 @@ class BubbleService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        unregisterReceiver(voiceStatusReceiver)
         isRunning = false
         handler.removeCallbacksAndMessages(null)
         closeRegionSelector()

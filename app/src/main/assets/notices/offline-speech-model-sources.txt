@@ -1,0 +1,34 @@
+随屏翻离线语音识别模型
+
+应用按所选语种下载对应模型，校验每个文件的长度和 SHA-256 后安装。四种语音识别模型的权重按需下载。语音识别在设备上运行。
+
+英语
+Sherpa-ONNX Zipformer2 英语流式模型 2023-06-26，Apache License 2.0。
+模型 https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26
+上游 https://huggingface.co/Zengwei/icefall-asr-librispeech-streaming-zipformer-2023-05-17
+经验证发布归档 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2
+相同 SHA-256 的归档镜像 https://huggingface.co/xumo/onnx_models/blob/main/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2
+归档下载体积约 310 MB。应用只提取并保留约 72 MB 的识别文件。
+
+日语
+Moonshine Japanese Tiny Streaming 官方量化模型 quantized_26_08_23，MIT License。
+版权归 Useful Sensors, Inc.（Moonshine AI）。
+模型 https://huggingface.co/moonshine-ai/moonshine-streaming-tiny-ja
+下载 https://download.moonshine.ai/model/tiny-streaming-ja/quantized_26_08_23
+许可 https://github.com/moonshine-ai/moonshine/blob/main/LICENSE
+Moonshine Android 运行库内置的第三方组件及公开数据见 ThirdPartyNotices-moonshine-voice.txt。
+
+韩语
+Sherpa-ONNX Korean Streaming Zipformer 2024-06-16，Apache License 2.0。
+模型 https://huggingface.co/k2-fsa/sherpa-onnx-streaming-zipformer-korean-2024-06-16
+上游 https://huggingface.co/johnBamma/icefall-asr-ksponspeech-pruned-transducer-stateless7-streaming-2024-06-12
+分块文件镜像 https://github.com/nokdupark/sherpa-ko-assets
+
+俄语
+Sherpa-ONNX Small Russian Streaming Zipformer 2025-08-16，源自 Alpha Cephei 发布的 Apache License 2.0 模型。
+模型 https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16
+上游 https://huggingface.co/alphacep/vosk-model-small-streaming-ru
+
+Apache License 2.0 正文 https://www.apache.org/licenses/LICENSE-2.0
+Sherpa-ONNX Android 识别运行库的依赖许可和准确源码版本见 ThirdPartyNotices-sherpa-onnx.txt。
+英语归档读取器及其依赖的许可见 ThirdPartyNotices-speech-archive.txt。

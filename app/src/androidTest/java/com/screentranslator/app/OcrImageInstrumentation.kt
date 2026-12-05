@@ -35,6 +35,7 @@ class OcrImageInstrumentation : Instrumentation() {
     private var verifyOutline = false
     private var benchmarkSample: String? = null
     private var offlinePhase: String? = null
+    private var voiceRuntime = false
     override fun onCreate(arguments: Bundle?) {
         multilingual = arguments?.getString("suite") == "multilingual"
         manga = arguments?.getString("suite") == "manga"
@@ -51,11 +52,16 @@ class OcrImageInstrumentation : Instrumentation() {
         verifyOutline = arguments?.getString("verify_outline") == "1"
         benchmarkSample = arguments?.getString("sample")
         offlinePhase = arguments?.getString("offline_phase")
+        voiceRuntime = arguments?.getString("suite") == "voice_runtime"
         super.onCreate(arguments)
         start()
     }
 
     override fun onStart() {
+        if (voiceRuntime) {
+            VoiceRuntimeChecks.run(this)
+            return
+        }
         offlinePhase?.let { phase ->
             val result = Bundle()
             try {
