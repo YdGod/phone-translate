@@ -17,6 +17,50 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BubbleSurfaceExpansionTest {
+    @Test fun clippedHorizontalLettersAndMissedRowAreRestoredOnlyInsideAClosedBubble() {
+        val image = Bitmap.createBitmap(280, 200, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        val paint = Paint().apply { color = Color.BLACK }
+        val body = Rect(88, 62, 165, 83)
+        val block = ScreenText("recognized", body, Color.BLACK, Color.WHITE, 20f)
+        val overhang = Rect(178, 66, 185, 80)
+        val missedRow = listOf(Rect(110, 91, 119, 105), Rect(123, 93, 131, 105), Rect(135, 91, 145, 105))
+        val artwork = Rect(150, 96, 158, 136)
+        val bubble = Rect(34, 27, 239, 149)
+        fun drawTextAndArtwork() {
+            paint.color = Color.BLACK
+            canvas.drawRect(94f, 66f, 153f, 78f, paint)
+            (missedRow + overhang + artwork).forEach { canvas.drawRect(it, paint) }
+            paint.color = Color.rgb(242, 242, 242)
+            canvas.drawRect(185f, 66f, 186f, 80f, paint)
+        }
+        try {
+            image.eraseColor(Color.WHITE)
+            drawTextAndArtwork()
+            val open = apply(image, requireNotNull(TextSurfaceAnalyzer.analyze(image, block)))
+            assertEquals(Color.BLACK, open[overhang.centerY() * image.width + overhang.centerX()])
+
+            image.eraseColor(Color.GRAY)
+            paint.color = Color.WHITE
+            canvas.drawRect(bubble, paint)
+            drawTextAndArtwork()
+            val surface = requireNotNull(TextSurfaceAnalyzer.analyze(image, block))
+            val after = apply(image, surface)
+            for (ink in missedRow + overhang) for (y in ink.top until ink.bottom) for (x in ink.left until ink.right) {
+                assertEquals("Missed source ink at $x,$y", Color.WHITE, after[y * image.width + x])
+            }
+            assertEquals(Color.GRAY, after[(bubble.top - 1) * image.width + bubble.centerX()])
+            assertEquals(Color.WHITE, after[overhang.centerY() * image.width + overhang.right])
+            for (y in artwork.top until artwork.bottom) for (x in artwork.left until artwork.right) {
+                assertEquals("Artwork at $x,$y", Color.BLACK, after[y * image.width + x])
+            }
+
+            val neighbour = Rect(108, 90, 146, 106)
+            val reserved = apply(image, requireNotNull(TextSurfaceAnalyzer.analyze(image, block, listOf(neighbour))))
+            for (ink in missedRow) assertEquals(Color.BLACK, reserved[ink.centerY() * image.width + ink.centerX()])
+        } finally { image.recycle() }
+    }
+
     @Test fun smallOcrEnvelopeCanUseTheLargerClosedLightBubbleWithoutPaintingItsBorder() {
         withBubble(Color.WHITE, Color.BLACK) { image, block, bubble ->
             val before = pixels(image)

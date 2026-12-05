@@ -106,6 +106,32 @@ class DeepSeekClientTest {
     }
 
     @Test
+    fun htmlBreaksBecomePlainTextNewlinesInBothIncrementalAndFinalResults() = runBlocking<Unit> {
+        server.enqueue(jsonResponse(completion(
+            0 to "多给她一些<br>放松的机会，<br><br>可是……",
+            1 to "第一行<BR />第二行&lt;br/&gt;第三行\n原有换行 < 10",
+        )))
+        val expected = listOf("多给她一些\n放松的机会，\n\n可是……", "第一行\n第二行\n第三行\n原有换行 < 10")
+        val batches = mutableListOf<Map<Int, String>>()
+
+        assertEquals(expected, client.translateIncrementally(settings, listOf("A", "B")) { batches += it })
+        assertEquals(listOf(mapOf(0 to expected[0], 1 to expected[1])), batches)
+    }
+
+    @Test
+    fun htmlParagraphsListsInlineFormattingAndEntitiesBecomeReadablePlainText() = runBlocking<Unit> {
+        server.enqueue(jsonResponse(completion(
+            0 to "<div><strong>老师</strong><span>，谢谢</span></div><p>她说：&quot;回来&quot;。</p>" +
+                "<ul><li><em>尽快</em></li><li><a href=\"https://example.com?a=1&amp;b=2\">再试</a></li></ul>" +
+                "<!-- metadata --><style>div {color:red}</style><script>extra()</script>",
+            1 to "&lt;p&gt;数值：2 &lt; 3，使用 List&lt;T&gt;。&lt;/p&gt;&lt;p&gt;甲&nbsp;乙&#x2026;&lt;/p&gt;",
+        )))
+
+        assertEquals(listOf("老师，谢谢\n\n她说：\"回来\"。\n\n尽快\n再试", "数值：2 < 3，使用 List<T>。\n\n甲 乙…"),
+            client.translate(settings, listOf("A", "B")))
+    }
+
+    @Test
     fun missingBlockFailsAfterOneSplitInsteadOfReturningMisalignedPartialTranslation() = runBlocking<Unit> {
         server.enqueue(jsonResponse(completion(0 to "你好")))
         server.enqueue(jsonResponse(completion())) // The first single-item child is also incomplete.

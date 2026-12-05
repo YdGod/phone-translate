@@ -78,8 +78,9 @@ internal class OfflineTranslationClient(context: Context) {
                         val chunks = textChunks(text)
                         chunks.map { chunk ->
                             currentCoroutineContext().ensureActive()
-                            val instruction = "将以下文本翻译成${language}，注意只需要输出翻译后的结果，不要额外解释：\n\n$chunk"
-                            HunyuanNative.translate(handle, instruction.toByteArray()).toString(Charsets.UTF_8).trim()
+                            val instruction = "将以下文本翻译成${language}，只输出纯文本译文。需要换行时直接换行，不使用 HTML 标签或实体。\n\n$chunk"
+                            val output = HunyuanNative.translate(handle, instruction.toByteArray()).toString(Charsets.UTF_8)
+                            AiTranslationText.plainText(output).trim()
                                 .ifBlank { throw TranslationApiException("混元未返回译文，请重试。") }
                         }.joinToString("\n")
                     }

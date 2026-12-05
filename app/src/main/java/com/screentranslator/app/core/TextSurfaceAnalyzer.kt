@@ -304,13 +304,13 @@ object TextSurfaceAnalyzer {
             candidates[component.id] && body.contains(component.bounds) &&
                 component.pixels.any { !erase[it] && !occupied[it] }
         }
-        val layout = if (layoutSearch.isEmpty) null else largestRectangle(allowed, width, roi, layoutSearch)
-        if (layout == null || layout.width() < minOf(glyph * .65f, body.width() * .5f) ||
-            layout.height() < minOf(glyph * .65f, body.height() * .5f) ||
-            layout.width().toLong() * layout.height() < body.width().toLong() * body.height() * .2) {
-            return TextSurface(Rect(), spans, cleanupMode = "local-pixel", requiresSourceBacking = missedSourceInk)
+        val layout = layoutSearch.takeUnless { it.isEmpty }?.let { largestRectangle(allowed, width, roi, it) }?.takeIf {
+            it.width() >= minOf(glyph * .65f, body.width() * .5f) &&
+                it.height() >= minOf(glyph * .65f, body.height() * .5f) &&
+                it.width().toLong() * it.height() >= body.width().toLong() * body.height() * .2
         }
         if (block.verifiedMangaText) {
+            if (layout == null) return TextSurface(Rect(), spans, cleanupMode = "local-pixel", requiresSourceBacking = missedSourceInk)
             // A verified caption on hair/clothes need not sit in a closed balloon.
             // Its extra layout space is strictly local, flat after precise cleanup,
             // and never changes the erase mask or borrows distant connected black.
@@ -325,9 +325,13 @@ object TextSurfaceAnalyzer {
             return TextSurface(if (expanded) caption!! else layout, spans, layoutExpanded = expanded,
                 cleanupMode = if (expanded) "verified-local-caption" else "local-pixel", requiresSourceBacking = missedSourceInk)
         }
-        val expanded = BubbleInterior.find(bitmap, body, block.background, glyph, spans, neighbours)
-        val useExpanded = expanded != null && expanded.width().toLong() * expanded.height() > layout.width().toLong() * layout.height() * 1.1
-        return TextSurface(if (useExpanded) expanded!! else layout, spans, layoutExpanded = useExpanded,
+        val bubble = BubbleInterior.find(bitmap, body, block.background, glyph, spans, neighbours,
+            recoverHorizontalInk = block.writingDirection == WritingDirection.HORIZONTAL)
+        val expanded = bubble?.layoutBounds
+        val useExpanded = expanded != null && (layout == null ||
+            expanded.width().toLong() * expanded.height() > layout.width().toLong() * layout.height() * 1.1)
+        if (bubble != null) spans.addAll(bubble.recoveredSpans)
+        return TextSurface(if (useExpanded) expanded!! else layout ?: Rect(), spans, layoutExpanded = useExpanded,
             cleanupMode = if (useExpanded) "closed-flat-bubble" else "local-pixel", requiresSourceBacking = missedSourceInk)
     }
 
