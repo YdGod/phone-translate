@@ -1,0 +1,515 @@
+{
+  "seed": "2026-12-04-fullcolor-v046",
+  "method": "Within each language stratum, rank eligible candidate IDs by ascending SHA256(UTF8(seed + | + id)); take first3. Plan recorded before downloads, visual checks, or OCR. Convenience source pool; not uniform sampling of the Internet or statistical representativeness.",
+  "eligibility": "Story pages with comic artwork and text from official open-licensed fullcolor series; excludes covers/credits. If selected image fails availability/fullcolor/nonempty-text visual check, replace only with next ranked candidate and record reason.",
+  "candidatePool": [
+    {
+      "id": "ja-pepper-e03-p01",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P01.jpg",
+      "episode": 3,
+      "page": 1,
+      "rank": "DC2DF9FA2DDB24CB1AE30373C1D9DE72C012FD1DC575E6D748CA16ACAF3F6E2E"
+    },
+    {
+      "id": "ja-pepper-e03-p02",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P02.jpg",
+      "episode": 3,
+      "page": 2,
+      "rank": "C3522BC24F3951F562FE56723783914A3697EC948D144299B6206161B4A9F20F"
+    },
+    {
+      "id": "ja-pepper-e03-p03",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P03.jpg",
+      "episode": 3,
+      "page": 3,
+      "rank": "BB673DD429A01E6E6DF19BF3CF14B137E61BA9336C9AF87CA413FE7CF7BA6449"
+    },
+    {
+      "id": "ja-pepper-e03-p04",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P04.jpg",
+      "episode": 3,
+      "page": 4,
+      "rank": "AB01DB9C8E16DC3B7C4ACF7AE2151F70F6BB2A7B5796C7899AC809472FF46598"
+    },
+    {
+      "id": "ja-pepper-e03-p05",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P05.jpg",
+      "episode": 3,
+      "page": 5,
+      "rank": "2C7B46AF7EFB586429F92B66C877EC8FE4877C2B8C9CB34FE7C80381499EB7DB"
+    },
+    {
+      "id": "ja-pepper-e03-p06",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P06.jpg",
+      "episode": 3,
+      "page": 6,
+      "rank": "442E7290193F82B59409EF1148295366CAC4EE116BAD362DD50E949C90930DE9"
+    },
+    {
+      "id": "ja-pepper-e03-p07",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P07.jpg",
+      "episode": 3,
+      "page": 7,
+      "rank": "645D9A5D9CAECF6B073CB0CDBC0DB580E0DFA1E39515F7CD4E4262B8957F2372"
+    },
+    {
+      "id": "ja-pepper-e06-p01",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep06_The-Potion-Contest.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep06_The-Potion-Contest/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E06P01.jpg",
+      "episode": 6,
+      "page": 1,
+      "rank": "7A6CBE94E4BAFB9F9ECA7A09066A111CCF579B1C97086D5F48FB86D69345E647"
+    },
+    {
+      "id": "ja-pepper-e06-p02",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep06_The-Potion-Contest.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep06_The-Potion-Contest/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E06P02.jpg",
+      "episode": 6,
+      "page": 2,
+      "rank": "45FEE953F092354973AA1DD269D12D71241086C25EF652DACE00C40EFC6B9F1B"
+    },
+    {
+      "id": "ja-pepper-e06-p03",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep06_The-Potion-Contest.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep06_The-Potion-Contest/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E06P03.jpg",
+      "episode": 6,
+      "page": 3,
+      "rank": "7D2405BC1A9B4C0026373D5E2B7FF601E166076FBF8D8419DCD512FC760AE2D4"
+    },
+    {
+      "id": "ja-pepper-e06-p04",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep06_The-Potion-Contest.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep06_The-Potion-Contest/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E06P04.jpg",
+      "episode": 6,
+      "page": 4,
+      "rank": "D6FE272683BDBFF6F504E2E003EF59435B1ED5EC692787F728DF2103CA89EE8E"
+    },
+    {
+      "id": "ja-pepper-e06-p05",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep06_The-Potion-Contest.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep06_The-Potion-Contest/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E06P05.jpg",
+      "episode": 6,
+      "page": 5,
+      "rank": "0776864C7F825A4158D3AD76AC9BA8FC7B2D3DC46295165E9DE04E98E95C09D1"
+    },
+    {
+      "id": "ja-pepper-e06-p06",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep06_The-Potion-Contest.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep06_The-Potion-Contest/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E06P06.jpg",
+      "episode": 6,
+      "page": 6,
+      "rank": "F47EB5A6EB3DAA87301AAFF58C2488179A636BBF52EE382E76BA779AF80BBC90"
+    },
+    {
+      "id": "ja-pepper-e06-p07",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep06_The-Potion-Contest.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep06_The-Potion-Contest/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E06P07.jpg",
+      "episode": 6,
+      "page": 7,
+      "rank": "D697FB7BD3FBD53DA777BACC9A3DEC4B1AE0192B435093221982277D7D910DE0"
+    },
+    {
+      "id": "ja-pepper-e06-p08",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep06_The-Potion-Contest.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep06_The-Potion-Contest/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E06P08.jpg",
+      "episode": 6,
+      "page": 8,
+      "rank": "9D1CEFDE7AC4A08857C5BD067978FD89F04EE24B26309811478FB23769CB0659"
+    },
+    {
+      "id": "ja-pepper-e06-p09",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep06_The-Potion-Contest.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep06_The-Potion-Contest/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E06P09.jpg",
+      "episode": 6,
+      "page": 9,
+      "rank": "81D1547C59B0E49F5B4AC7EDA001F7BE3D777E4DBEFB4F2D7AB97332C3F297B7"
+    },
+    {
+      "id": "en-theft-p011",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/11/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_011.jpg",
+      "page": 11,
+      "rank": "24E6C4681527348CA96322692F1CF74F475C6E1E55581EFCB5A78D247ADC41F1"
+    },
+    {
+      "id": "en-theft-p012",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/12/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_012.jpg",
+      "page": 12,
+      "rank": "F3D69775EF31CD07782FF7A884EAC38B6C6EFDCFEB320D5FA6286EEF99C1F619"
+    },
+    {
+      "id": "en-theft-p013",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/13/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_013.jpg",
+      "page": 13,
+      "rank": "108939B52EDE99946C07221923CB84DBB2D3076A5DEE6B6CF8D3D15A2749F7D1"
+    },
+    {
+      "id": "en-theft-p014",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/14/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_014.jpg",
+      "page": 14,
+      "rank": "EA661B438A0C07677C445CBB27A7DB0FC01515EDF28A807E1F4AE2236A2B578C"
+    },
+    {
+      "id": "en-theft-p015",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/15/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_015.jpg",
+      "page": 15,
+      "rank": "766EDEC2FD77503EB3326CE782A3E486CBBF85FBDECAFF3041392BB21B26F957"
+    },
+    {
+      "id": "en-theft-p016",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/16/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_016.jpg",
+      "page": 16,
+      "rank": "CB13F2851EE6326369F0E79C1F9F36F35C7225FC71ACD844C984E52BC022572A"
+    },
+    {
+      "id": "en-theft-p017",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/17/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_017.jpg",
+      "page": 17,
+      "rank": "A774D198020ED3E4DF69039B0CBD9A566037E37F1159AD21B63BA59A38812F7A"
+    },
+    {
+      "id": "en-theft-p018",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/18/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_018.jpg",
+      "page": 18,
+      "rank": "8E7AF0E4D8E66E2B2E1732F4B8C410485133A1577119CB174BEDFB7FC78EA930"
+    },
+    {
+      "id": "en-theft-p019",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/19/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_019.jpg",
+      "page": 19,
+      "rank": "0C09BCDF6EFA1B4766DE68922EF07ABEA2BFBAA1D50909208733D5D00A0C0168"
+    },
+    {
+      "id": "en-theft-p020",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/20/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_020.jpg",
+      "page": 20,
+      "rank": "1B7466F45C55476824E9F1C33CB5D958A20ACFBC61D9541F919FECFF83BD639E"
+    },
+    {
+      "id": "en-theft-p021",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/21/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_021.jpg",
+      "page": 21,
+      "rank": "8DE9DD1349CCE051C62C316384FE8C6CA82386F2C011E0CADB0C1FF469B4242E"
+    },
+    {
+      "id": "en-theft-p022",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/22/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_022.jpg",
+      "page": 22,
+      "rank": "E1B876F8F6C2C9B1B47045D9343385F6FE6C57E80493CBD3B29D30C30CE04433"
+    },
+    {
+      "id": "en-theft-p023",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/23/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_023.jpg",
+      "page": 23,
+      "rank": "4DAB02AF0BB691B2C512B86C854A7354C1CFEC2C08DA1AAADD4133E9659B393F"
+    },
+    {
+      "id": "en-theft-p024",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/24/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_024.jpg",
+      "page": 24,
+      "rank": "81F78EBBC4D0727E4586411F3D4C465285E4BFECA68361326BD5E14E35614508"
+    },
+    {
+      "id": "en-theft-p025",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/25/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_025.jpg",
+      "page": 25,
+      "rank": "25097BC719F7C7520853012FC7D96E25FC5C80B771EF91216E1FF45AA3C380AD"
+    },
+    {
+      "id": "en-theft-p026",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/26/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_026.jpg",
+      "page": 26,
+      "rank": "C2906B93F268D80E6B10EB13A146FF69774ADE06B37F3F9C61F1D6937BB39355"
+    },
+    {
+      "id": "en-theft-p027",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/27/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_027.jpg",
+      "page": 27,
+      "rank": "75DBBFC84D2A36C876247D3FDE553A269FD7DB7CA74362EF46E1C566748A4256"
+    },
+    {
+      "id": "en-theft-p028",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/28/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_028.jpg",
+      "page": 28,
+      "rank": "8F6E67617B2C34A3058B3154DAA1C9DE40A43E4E23E6992DED8117BEBA8330B3"
+    },
+    {
+      "id": "en-theft-p029",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/29/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_029.jpg",
+      "page": 29,
+      "rank": "74F5B49EE4FFEAC074421C22043E3CE8A6BA872AA111572C376DFE1FAA2FB2A8"
+    },
+    {
+      "id": "en-theft-p030",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/30/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_030.jpg",
+      "page": 30,
+      "rank": "F7BBC94EA99E08F8BB3962B90E434088922EF1A3827F735A3DBE6579AD70E862"
+    }
+  ],
+  "selected": [
+    {
+      "id": "ja-pepper-e06-p05",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep06_The-Potion-Contest.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep06_The-Potion-Contest/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E06P05.jpg",
+      "episode": 6,
+      "page": 5,
+      "rank": "0776864C7F825A4158D3AD76AC9BA8FC7B2D3DC46295165E9DE04E98E95C09D1"
+    },
+    {
+      "id": "ja-pepper-e03-p05",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P05.jpg",
+      "episode": 3,
+      "page": 5,
+      "rank": "2C7B46AF7EFB586429F92B66C877EC8FE4877C2B8C9CB34FE7C80381499EB7DB"
+    },
+    {
+      "id": "ja-pepper-e03-p06",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P06.jpg",
+      "episode": 3,
+      "page": 6,
+      "rank": "442E7290193F82B59409EF1148295366CAC4EE116BAD362DD50E949C90930DE9"
+    },
+    {
+      "id": "en-theft-p019",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/19/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_019.jpg",
+      "page": 19,
+      "rank": "0C09BCDF6EFA1B4766DE68922EF07ABEA2BFBAA1D50909208733D5D00A0C0168"
+    },
+    {
+      "id": "en-theft-p013",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/13/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_013.jpg",
+      "page": 13,
+      "rank": "108939B52EDE99946C07221923CB84DBB2D3076A5DEE6B6CF8D3D15A2749F7D1"
+    },
+    {
+      "id": "en-theft-p020",
+      "language": "en",
+      "sourcePage": "https://law.duke.edu/comics/musiccomic/read/20/",
+      "imageUrl": "https://law.duke.edu/centers/cspd/musiccomic/2017/pages/medium/Theft_020.jpg",
+      "page": 20,
+      "rank": "1B7466F45C55476824E9F1C33CB5D958A20ACFBC61D9541F919FECFF83BD639E"
+    }
+  ],
+  "replacements": [],
+  "rejectedSource": {
+    "source": "Theft! A History of Music",
+    "reason": "All3 fixed-seed selected official pages were visually monochrome, so this source pool fails the fullcolor eligibility requirement; rejected before any OCR or translation trial.",
+    "rejectedIds": [
+      "en-theft-p019",
+      "en-theft-p013",
+      "en-theft-p020"
+    ],
+    "replacementPool": "First12 chronological full-page1906 Little Nemo scans listed in Commons category; no cropped panels, covers or alternate non-US edition."
+  },
+  "replacementCandidatePool": [
+    {
+      "id": "en-nemo-1906-01-07",
+      "language": "en",
+      "date": "1906-01-07",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-01-07.jpg",
+      "rank": "31D75A4C1B8EF5C36619B4760276744B5F4A13260FB89DE2EF9B416DC919DEE9"
+    },
+    {
+      "id": "en-nemo-1906-01-14",
+      "language": "en",
+      "date": "1906-01-14",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-01-14.jpg",
+      "rank": "E39C76543C2DD0ECFE5699BE6645769F80D4EE9D974AD52E78E4230999DC03CD"
+    },
+    {
+      "id": "en-nemo-1906-01-21",
+      "language": "en",
+      "date": "1906-01-21",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-01-21.jpg",
+      "rank": "129E93D16C7044FA1ED967B7519467A1200B19CCA346EBD4FD5DD95BDD10A0A7"
+    },
+    {
+      "id": "en-nemo-1906-02-04",
+      "language": "en",
+      "date": "1906-02-04",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-02-04.jpg",
+      "rank": "7B907072962D0A93793781A4EB8FAC9F4C3D6B2A3431153BCC427049BF830CB6"
+    },
+    {
+      "id": "en-nemo-1906-02-11",
+      "language": "en",
+      "date": "1906-02-11",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-02-11.jpg",
+      "rank": "44AF200B808E2669089ABF697DB17343CCD067B6CCAE1FD4F6675475724EA807"
+    },
+    {
+      "id": "en-nemo-1906-02-25",
+      "language": "en",
+      "date": "1906-02-25",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-02-25.jpg",
+      "rank": "AE943D2C50F76D18A0C9D3AA8C7661C10A34018B4E0B05516BB1DE81F341B46D"
+    },
+    {
+      "id": "en-nemo-1906-03-04",
+      "language": "en",
+      "date": "1906-03-04",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-03-04.jpg",
+      "rank": "C6BACFCD60AC598FFA991D564D2CAE22961AA1A26F525FFCB7E174AE24B61E90"
+    },
+    {
+      "id": "en-nemo-1906-03-18",
+      "language": "en",
+      "date": "1906-03-18",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-03-18.jpg",
+      "rank": "A16CAF4D90D8FBC17F3825FEABF626F1853FD2842F2749857077FCDB3BFE30A5"
+    },
+    {
+      "id": "en-nemo-1906-03-25",
+      "language": "en",
+      "date": "1906-03-25",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-03-25.jpg",
+      "rank": "56ECA510B6B4022D130BAE46C3730B5FF4097056B9E5BEA17C1EB0DF87FC2F9C"
+    },
+    {
+      "id": "en-nemo-1906-04-01",
+      "language": "en",
+      "date": "1906-04-01",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-04-01.jpg",
+      "rank": "61C08E3D5CAE75785059462D6856D6D6D7515DC0A7644C14F39ABEC1D4C93CB4"
+    },
+    {
+      "id": "en-nemo-1906-04-08",
+      "language": "en",
+      "date": "1906-04-08",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-04-08.jpg",
+      "rank": "915A4AA178FC2CCA197EF0F19345CD9B03D70BCA6CCB511028DC9EF5E28D9F5A"
+    },
+    {
+      "id": "en-nemo-1906-04-15",
+      "language": "en",
+      "date": "1906-04-15",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-04-15.jpg",
+      "rank": "C2236A79B920DEB1E2E5644858E492F1CC42CFE6FEAD957D883F9A5CE64F29F2"
+    }
+  ],
+  "finalSelected": [
+    {
+      "id": "ja-pepper-e06-p05",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep06_The-Potion-Contest.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep06_The-Potion-Contest/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E06P05.jpg",
+      "episode": 6,
+      "page": 5,
+      "rank": "0776864C7F825A4158D3AD76AC9BA8FC7B2D3DC46295165E9DE04E98E95C09D1"
+    },
+    {
+      "id": "ja-pepper-e03-p05",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P05.jpg",
+      "episode": 3,
+      "page": 5,
+      "rank": "2C7B46AF7EFB586429F92B66C877EC8FE4877C2B8C9CB34FE7C80381499EB7DB"
+    },
+    {
+      "id": "ja-pepper-e03-p06",
+      "language": "ja",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "imageUrl": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P06.jpg",
+      "episode": 3,
+      "page": 6,
+      "rank": "442E7290193F82B59409EF1148295366CAC4EE116BAD362DD50E949C90930DE9"
+    },
+    {
+      "id": "en-nemo-1906-01-21",
+      "language": "en",
+      "date": "1906-01-21",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-01-21.jpg",
+      "rank": "129E93D16C7044FA1ED967B7519467A1200B19CCA346EBD4FD5DD95BDD10A0A7",
+      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/4/4a/Little_Nemo_1906-01-21.jpg"
+    },
+    {
+      "id": "en-nemo-1906-01-07",
+      "language": "en",
+      "date": "1906-01-07",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-01-07.jpg",
+      "rank": "31D75A4C1B8EF5C36619B4760276744B5F4A13260FB89DE2EF9B416DC919DEE9",
+      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/7d/Little_Nemo_1906-01-07.jpg"
+    },
+    {
+      "id": "en-nemo-1906-02-11",
+      "language": "en",
+      "date": "1906-02-11",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-02-11.jpg",
+      "rank": "44AF200B808E2669089ABF697DB17343CCD067B6CCAE1FD4F6675475724EA807",
+      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/3/3e/Little_Nemo_1906-02-11.jpg"
+    }
+  ],
+  "visualSelectionOutcome": "All6 finalSelected images meet fullcolor/nonempty-text criteria. No selection changed based on OCR; en-nemo-1906-02-11 download retried once after a temporary429, then succeeded."
+}

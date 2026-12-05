@@ -1,0 +1,928 @@
+package com.screentranslator.app
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.text.method.PasswordTransformationMethod
+import android.view.Gravity
+import android.view.ContextThemeWrapper
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Spinner
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import android.window.OnBackInvokedDispatcher
+import com.screentranslator.app.data.AppSettings
+import com.screentranslator.app.data.DeepSeekClient
+import com.screentranslator.app.data.SettingsRepository
+import com.screentranslator.app.data.LanguageCatalog
+import com.screentranslator.app.ui.AppAppearance
+import com.screentranslator.app.ui.AppearanceTheme
+import com.screentranslator.app.ui.StyleSurfaces
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Native settings and permission entry point. Screenshots never pass through this Activity. */
+class MainActivity : Activity() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var repository: SettingsRepository
+    private val client = DeepSeekClient()
+
+    private lateinit var endpoint: EditText
+    private lateinit var secret: EditText
+    private lateinit var model: EditText
+    private lateinit var language: Spinner
+    private lateinit var region: Spinner
+    private lateinit var automatic: Switch
+    private lateinit var delay: SeekBar
+    private lateinit var delayLabel: TextView
+    private lateinit var connectionStatus: TextView
+    private lateinit var sessionStatus: TextView
+    private lateinit var sessionBadge: TextView
+    private lateinit var permissionsStatus: TextView
+    private lateinit var start: Button
+    private lateinit var stop: Button
+    private lateinit var modelButton: Button
+    private lateinit var testButton: Button
+    private lateinit var saveButton: Button
+    private lateinit var networkProgress: ProgressBar
+    private lateinit var appearanceButton: Button
+    private val pages = mutableListOf<ScrollView>()
+    private val pageButtons = mutableListOf<Button>()
+    private var selectedPage = 0
+    private var appearance: AppearanceTheme = AppAppearance.all.first()
+
+    private var awaitingOverlay = false
+    private var capturePending = false
+    private var awaitingAccess = false
+    private var busy = false
+    private var passwordVisible = false
+    private var initialLoadError = false
+    private var captureAfterPermissions = false
+    private var leavingForSystemUi = false
+    private var closingApp = false
+    private val flow by lazy { getSharedPreferences("app_flow", MODE_PRIVATE) }
+    private lateinit var loadedSettings: AppSettings
+    private data class Draft(val settings: AppSettings, val baseline: AppSettings, val page: Int)
+    private val sessionRefresh = object : Runnable {
+        override fun run() {
+            refreshSessionState()
+            sessionStatus.postDelayed(this, 1200)
+        }
+    }
+
+    private val foreground get() = appearance.foreground
+    private val secondary get() = appearance.secondary
+    private val accent get() = appearance.accent
+    private val accentText get() = appearance.accentText
+    private val pageColor get() = appearance.page
+    private val borderColor get() = appearance.border
+    private val errorColor get() = appearance.danger
+
+    private var languages = LanguageCatalog.targets.map { it.label }
+    private val regions = listOf("full", "center", "bottom")
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        appearance = AppAppearance.load(this)
+        setTheme(appearanceStyle())
+        super.onCreate(savedInstanceState)
+        repository = SettingsRepository(this)
+        val retained = lastNonConfigurationInstance as? Draft
+        selectedPage = retained?.page ?: 0
+        val settings = retained?.settings ?: runCatching {
+            repository.load()
+        }.getOrElse {
+            initialLoadError = true
+            AppSettings()
+        }
+        loadedSettings = retained?.baseline ?: settings
+        languages = LanguageCatalog.labelsIncluding(settings.targetLanguage)
+        // PhoneWindow.getInsetsController() dereferences its DecorView internally.
+        // setContentView must run first; ?. does not protect an exception inside the getter.
+        buildUi(settings)
+        // Never capture API credentials, including a stale frame while leaving settings.
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        window.setDecorFitsSystemWindows(false)
+        updateSystemBars()
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+            minimizeToBubble()
+        }
+        if (initialLoadError || repository.credentialReadFailed) {
+            showConnectionStatus("保存的配置暂时无法读取，请重新填写后保存。", true)
+        }
+        window.decorView.post {
+            if (isFinishing || isDestroyed) return@post
+            if (intent.action == ACTION_REQUEST_CAPTURE) {
+                intent.action = null
+                beginStart()
+            } else if (!flow.getBoolean("onboarding_seen", false)) {
+                flow.edit().putBoolean("onboarding_seen", true).apply()
+                requestFloatingPermissions()
+            }
+        }
+    }
+
+    private fun buildUi(settings: AppSettings) {
+        pages.clear()
+        pageButtons.clear()
+        val shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = StyleSurfaces.page(this@MainActivity, appearance) }
+        setContentView(shell)
+        shell.setOnApplyWindowInsetsListener { view, insets ->
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val keyboard = insets.getInsets(WindowInsets.Type.ime())
+            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard.bottom))
+            insets
+        }
+        shell.requestApplyInsets()
+        val masthead = row().apply { setPadding(dp(22), dp(12), dp(22), dp(10)) }
+        val brand = label("随屏翻", 24f, foreground, true)
+        masthead.addView(brand, weighted())
+        appearanceButton = button("外观 · " + appearance.name) { showAppearancePicker() }.apply {
+            textSize = 12f; setPadding(dp(13), dp(7), dp(13), dp(7)); minHeight = dp(44)
+            contentDescription = "切换界面外观，当前" + appearance.name
+        }
+        masthead.addView(appearanceButton, LinearLayout.LayoutParams(-2, -2))
+        shell.addView(masthead, layout())
+        val navigation = row().apply {
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            background = if (appearance.isNeo || appearance.isVapor) null else rounded(appearance.surfaceAlt, appearance.buttonRadius.toFloat())
+        }
+        listOf("翻译", "服务", "更多").forEachIndexed { index, name ->
+            val item = button(name) { showPage(index) }.apply {
+                minHeight = dp(44); setPadding(dp(8), dp(7), dp(8), dp(7)); contentDescription = name + "页面"
+            }
+            pageButtons += item
+            navigation.addView(item, weighted(left = if (index == 0) 0 else 4))
+        }
+        shell.addView(navigation, layout(bottom = 8).apply { leftMargin = dp(22); rightMargin = dp(22) })
+        val pageHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        shell.addView(pageHost, LinearLayout.LayoutParams(-1, 0, 1f))
+        fun page(): LinearLayout {
+            val scroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false }
+            val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(12), dp(22), dp(26)) }
+            scroll.addView(body, ViewGroup.LayoutParams(-1, -2))
+            pages += scroll
+            pageHost.addView(scroll, LinearLayout.LayoutParams(-1, -1))
+            return body
+        }
+        val home = page()
+        val sessionCard = card(home)
+        val sessionHeader = row()
+        sessionHeader.addView(label("屏幕翻译", 20f, foreground, true), weighted())
+        sessionBadge = label("未开启", 12f, accentText, true).apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = rounded(appearance.surfaceAlt, 8f)
+        }
+        sessionHeader.addView(sessionBadge, LinearLayout.LayoutParams(-2, -2))
+        sessionCard.addView(sessionHeader, layout())
+        sessionStatus = label("尚未开启", 13f, secondary)
+        sessionCard.addView(sessionStatus, layout(top = 8))
+        start = button("开始屏幕翻译", primary = true) { beginStart() }.apply { textSize = 16f; minHeight = dp(52) }
+        stop = button("停止") { stopTranslation() }
+        sessionCard.addView(row().apply {
+            addView(start, weighted())
+            addView(stop, weighted(left = 8, weight = .45f))
+        }, layout(top = 16))
+        val languageCard = card(home)
+        language = spinner(languageCard, "翻译成", languages, languages.indexOf(settings.targetLanguage))
+        languageCard.addView(label("自动识别原文  ·  " + LanguageCatalog.targets.size + " 种目标语言", 12f, secondary))
+        languageCard.addView(View(this).apply { setBackgroundColor(borderColor) },
+            LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)).apply { topMargin = dp(14); bottomMargin = dp(8) })
+        val automaticCard = languageCard
+        automatic = Switch(this).apply {
+            text = "停止滚动后自动翻译"; textSize = 15f; setTextColor(this@MainActivity.foreground)
+            minHeight = dp(48); setPadding(0, dp(5), dp(2), dp(5)); isChecked = settings.autoTranslate
+            thumbTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(accentText, secondary))
+            trackTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(if (appearance.isNeo) accent else appearance.border, appearance.surfaceAlt))
+        }
+        automaticCard.addView(automatic, layout())
+        automaticCard.addView(label("滑动时收起译文，停下后继续阅读。", 12f, secondary), layout(top = 3))
+
+        val service = page()
+        service.addView(label("翻译服务", 22f, foreground, true), layout(top = 2, bottom = 16))
+        val connection = card(service)
+        val serviceHeading = row()
+        serviceHeading.addView(label("DeepSeek", 20f, foreground, true), weighted())
+        serviceHeading.addView(label("兼容 API", 11f, accentText, true).apply {
+            setPadding(dp(9), dp(5), dp(9), dp(5)); background = rounded(appearance.surfaceAlt, 8f)
+        }, LinearLayout.LayoutParams(-2, -2))
+        connection.addView(serviceHeading, layout(bottom = 20))
+        endpoint = input(connection, "API 地址", "https://api.deepseek.com", settings.baseUrl).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        secret = input(connection, "API Key", "填写自己的 API Key", settings.apiKey).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            transformationMethod = PasswordTransformationMethod.getInstance()
+            isSaveEnabled = false; importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        val reveal = label("显示密钥", 12f, accentText, true).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL; minHeight = dp(44); isFocusable = true
+            contentDescription = "显示或隐藏 API Key"
+            setOnClickListener {
+                passwordVisible = !passwordVisible
+                secret.transformationMethod = if (passwordVisible) null else PasswordTransformationMethod.getInstance()
+                secret.setSelection(secret.text.length)
+                text = if (passwordVisible) "隐藏密钥" else "显示密钥"
+            }
+        }
+        connection.addView(reveal, layout(top = -13, bottom = 2))
+        model = input(connection, "模型", "读取列表选择，或填写模型 ID", settings.model)
+        modelButton = button("读取模型列表") { loadModels() }
+        testButton = button("测试连接") { testConnection() }
+        connection.addView(row().apply { addView(modelButton, weighted()); addView(testButton, weighted(left = 8)) }, layout(top = 2))
+        networkProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true; visibility = View.GONE
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(accentText)
+        }
+        connection.addView(networkProgress, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(12) })
+        connectionStatus = label("可自动读取模型；接口不支持时，也可手动填写。", 12f, secondary)
+        connection.addView(connectionStatus, layout(top = 14))
+        saveButton = button("保存设置") { saveSettings {
+            showConnectionStatus("设置已保存。运行中的翻译会使用新设置。")
+            toast("设置已保存")
+        } }
+        service.addView(label("密钥加密保存在本机。识别文字会发送至你配置的接口，截图不上传。", 12f, secondary), layout(top = 3))
+
+        val more = page()
+        more.addView(label("更多设置", 22f, foreground, true), layout(top = 2, bottom = 16))
+        val reading = card(more)
+        sectionHeading(reading, "阅读偏好", bottom = 18)
+        region = spinner(reading, "翻译范围", listOf("整个应用画面", "画面中部", "画面下部"), regions.indexOf(settings.region))
+        delayLabel = label("", 13f, secondary)
+        reading.addView(delayLabel, layout(top = 3))
+        delay = SeekBar(this).apply {
+            max = 1150; progress = (settings.stableDelayMs.toInt() - 350).coerceIn(0, 1150)
+            progressTintList = android.content.res.ColorStateList.valueOf(accentText)
+            thumbTintList = android.content.res.ColorStateList.valueOf(accentText)
+            contentDescription = "画面稳定等待时间，350 到 1500 毫秒"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) = updateDelayLabel()
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+        }
+        reading.addView(delay, LinearLayout.LayoutParams(-1, dp(46)))
+        updateDelayLabel()
+        reading.addView(label("稍长的等待可以减少滚动期间的重复请求。", 12f, secondary))
+        automatic.setOnCheckedChangeListener { _, enabled -> delay.isEnabled = enabled; delay.alpha = if (enabled) 1f else .4f }
+        delay.isEnabled = settings.autoTranslate; delay.alpha = if (settings.autoTranslate) 1f else .4f
+        val permissions = card(more)
+        sectionHeading(permissions, "权限与后台")
+        permissionsStatus = label("", 12f, secondary)
+        permissions.addView(permissionsStatus, layout(top = 12, bottom = 12))
+        permissions.addView(button("开启悬浮球 / 权限引导") { requestFloatingPermissions() }, layout(bottom = 8))
+        permissions.addView(button("小米后台设置帮助") { showBackgroundHelp() })
+        val tools = card(more)
+        sectionHeading(tools, "工具与帮助", bottom = 14)
+        tools.addView(button("打开英文测试页") { startActivity(Intent(this, DemoActivity::class.java)) }, layout(bottom = 8))
+        tools.addView(button("查看本机诊断信息") { showDiagnostics() }, layout(bottom = 8))
+        tools.addView(button("使用说明与支持范围") { showUsageGuide() })
+        more.addView(button("保存并收起为悬浮球", primary = true) {
+            saveSettings {
+                if (Settings.canDrawOverlays(this)) {
+                    flow.edit().putBoolean("bubble_enabled", true).apply(); minimizeToBubble()
+                } else requestFloatingPermissions()
+            }
+        }, layout(bottom = 12))
+        more.addView(button("关闭悬浮球并完全退出") { exitApplication() }.apply { setTextColor(errorColor) }, layout(bottom = 12))
+        // Reading and permission pages also change settings; saving stays reachable on every page.
+        shell.addView(saveButton, layout(top = 8, bottom = 12).apply { leftMargin = dp(22); rightMargin = dp(22) })
+        showPage(selectedPage)
+        refreshSessionState()
+    }
+
+    private fun showPage(index: Int) {
+        if (index != selectedPage) {
+            currentFocus?.clearFocus()
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                .hideSoftInputFromWindow(window.decorView.windowToken, 0)
+        }
+        selectedPage = index.coerceIn(0, pages.lastIndex.coerceAtLeast(0))
+        pages.forEachIndexed { i, view -> view.visibility = if (i == selectedPage) View.VISIBLE else View.GONE }
+        pageButtons.forEachIndexed { i, view ->
+            val selected = i == selectedPage
+            view.isSelected = selected
+            view.setTextColor(if (selected) appearance.onAccent else secondary)
+            view.background = StyleSurfaces.surface(this, appearance,
+                if (selected) accent else appearance.surfaceAlt,
+                if (appearance.isNeo) 0 else if (appearance.isVapor) 4 else (appearance.buttonRadius - 4).coerceAtLeast(8),
+                if (appearance.isNeo || appearance.isVapor) borderColor else null,
+                shadow = appearance.isNeo && selected)
+        }
+    }
+
+    private fun showAppearancePicker() {
+        if (busy) return
+        AlertDialog.Builder(this).setTitle("选择界面外观")
+            .setSingleChoiceItems(AppAppearance.all.map { it.name + "  ·  " + it.subtitle }.toTypedArray(),
+                AppAppearance.all.indexOfFirst { it.id == appearance.id }) { dialog, index ->
+                dialog.dismiss(); applyAppearance(AppAppearance.all[index].id)
+            }.setNegativeButton("取消", null).show()
+    }
+
+    private fun applyAppearance(id: String) {
+        if (busy) return
+        val next = AppAppearance.resolve(id)
+        if (next.id == appearance.id) return
+        val draft = collectSettings()
+        val message = connectionStatus.text.toString()
+        val wasError = connectionStatus.currentTextColor == errorColor
+        sessionStatus.removeCallbacks(sessionRefresh)
+        AppAppearance.save(this, next.id)
+        appearance = next
+        passwordVisible = false
+        setTheme(appearanceStyle())
+        buildUi(draft)
+        updateSystemBars()
+        connectionStatus.text = message
+        connectionStatus.setTextColor(if (wasError) errorColor else secondary)
+        if (isSettingsVisible) sessionStatus.postDelayed(sessionRefresh, 1200)
+    }
+
+    private fun appearanceStyle() = when (appearance.id) {
+        "corporate_clean" -> R.style.AppThemeCorporate
+        "neo_brutalist" -> R.style.AppThemeNeo
+        "vaporwave" -> R.style.AppThemeVapor
+        "ghibli" -> R.style.AppThemeGhibli
+        "midnight" -> R.style.AppThemeDark
+        "paper" -> R.style.AppThemePaper
+        else -> R.style.AppTheme
+    }
+
+    private fun updateSystemBars() {
+        val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.insetsController?.setSystemBarsAppearance(if (appearance.isDark) 0 else mask, mask)
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = pageColor
+    }
+
+    private fun showUsageGuide() {
+        AlertDialog.Builder(this).setTitle("关于随屏翻")
+            .setMessage("先在「服务」中配置接口和模型，再回到「翻译」选择目标语言并开始。\n\n首次使用需要开启悬浮窗和随屏翻无障碍服务。离开配置页后，右侧小球可随时暂停或结束翻译。\n\n原文自动识别拉丁字母和中日韩文字；其他语言可作为译文目标。字体会自然换行，原字体和复杂背景暂不能完全还原。\n\n截图在本地识别，仅识别文字发送到你配置的翻译接口。银行等受保护页面可能无法翻译。")
+            .setPositiveButton("知道了", null).show()
+    }
+
+    private fun sectionHeading(parent: LinearLayout, title: String, bottom: Int = 0) {
+        parent.addView(label(title, 17f, foreground, true), layout(bottom = bottom))
+    }
+
+    private fun collectSettings() = AppSettings(
+        baseUrl = endpoint.text.toString().trim(),
+        apiKey = secret.text.toString().trim(),
+        model = model.text.toString().trim(),
+        targetLanguage = languages[language.selectedItemPosition.coerceAtLeast(0)],
+        ocrScript = "auto",
+        autoTranslate = automatic.isChecked,
+        stableDelayMs = (delay.progress + 350).toLong(),
+        region = regions[region.selectedItemPosition.coerceAtLeast(0)]
+    )
+
+    private fun validate(settings: AppSettings, requireKey: Boolean = false, requireModel: Boolean = false): Boolean {
+        endpoint.error = null
+        secret.error = null
+        model.error = null
+        val uri = runCatching { Uri.parse(settings.baseUrl) }.getOrNull()
+        if (uri?.scheme != "https" || uri.host.isNullOrBlank() || uri.userInfo != null || uri.query != null || uri.fragment != null) {
+            showPage(1)
+            endpoint.error = "请输入有效的 HTTPS 接口地址，不含账号、查询参数或锚点"
+            endpoint.requestFocus()
+            return false
+        }
+        if (requireKey && settings.apiKey.isBlank()) {
+            showPage(1)
+            secret.error = "请先填写 API Key"
+            secret.requestFocus()
+            return false
+        }
+        if (requireModel && settings.model.isBlank()) {
+            showPage(1)
+            model.error = "请先读取模型列表，或填写模型 ID"
+            model.requestFocus()
+            return false
+        }
+        return true
+    }
+
+    private fun saveSettings(requireCredentials: Boolean = false, onSaved: () -> Unit) {
+        if (busy) return
+        val settings = collectSettings()
+        if (!validate(settings, requireCredentials, requireCredentials)) return
+        scope.launch {
+            setBusy(true)
+            var saved = false
+            try {
+                withContext(Dispatchers.IO) { repository.save(settings) }
+                loadedSettings = settings
+                saved = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                showConnectionStatus("设置未能保存，请重试。", true)
+            } finally {
+                setBusy(false)
+            }
+            if (saved) onSaved()
+        }
+    }
+
+    private fun loadModels() {
+        if (busy) return
+        val settings = collectSettings()
+        if (!validate(settings, requireKey = true)) return
+        scope.launch {
+            setBusy(true)
+            showConnectionStatus("正在读取模型列表…")
+            try {
+                val models = client.listModels(settings)
+                if (models.isEmpty()) {
+                    showConnectionStatus("接口没有返回模型。可手动填写模型 ID，再测试连接。", true)
+                } else {
+                    showConnectionStatus("发现 ${models.size} 个模型，请选择要使用的模型。")
+                    val names = models.map { if (it.name == it.id) it.id else "${it.name}\n${it.id}" }.toTypedArray()
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("选择模型 · ${models.size} 个")
+                        .setSingleChoiceItems(names, models.indexOfFirst { it.id == model.text.toString().trim() }) { dialog, index ->
+                            model.setText(models[index].id)
+                            showConnectionStatus("已选择 ${models[index].id}，保存后生效。")
+                            dialog.dismiss()
+                        }
+                        .setNegativeButton("取消", null)
+                        .show()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showConnectionStatus(error.message ?: "读取失败，请检查接口地址和 API Key。", true)
+            } finally {
+                setBusy(false)
+            }
+        }
+    }
+
+    private fun testConnection() {
+        if (busy) return
+        val settings = collectSettings()
+        if (!validate(settings, requireKey = true, requireModel = true)) return
+        scope.launch {
+            setBusy(true)
+            showConnectionStatus("正在测试所选模型，将发送一条简短翻译请求…")
+            try {
+                showConnectionStatus(client.testConnection(settings))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showConnectionStatus(error.message ?: "连接失败，请检查网络和配置。", true)
+            } finally {
+                setBusy(false)
+            }
+        }
+    }
+
+    private fun setBusy(value: Boolean) {
+        busy = value
+        appearanceButton.isEnabled = !value
+        modelButton.isEnabled = !value
+        testButton.isEnabled = !value
+        saveButton.isEnabled = !value
+        endpoint.isEnabled = !value
+        secret.isEnabled = !value
+        model.isEnabled = !value
+        networkProgress.visibility = if (value) View.VISIBLE else View.GONE
+        refreshSessionState()
+    }
+
+    private fun showConnectionStatus(message: String, error: Boolean = false) {
+        connectionStatus.text = message
+        connectionStatus.setTextColor(if (error) errorColor else accentText)
+        connectionStatus.announceForAccessibility(message)
+    }
+
+    private fun beginStart() {
+        if (capturePending || busy || TranslationService.isRunning) return
+        saveSettings(requireCredentials = true) {
+            captureAfterPermissions = true
+            requestOverlayPermission()
+        }
+    }
+
+    private fun requestFloatingPermissions() {
+        captureAfterPermissions = false
+        requestOverlayPermission()
+    }
+
+    private fun requestOverlayPermission() {
+        if (!Settings.canDrawOverlays(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("先开启悬浮球权限")
+                .setMessage("允许「显示在其他应用上层」后，离开配置界面，手机右侧会保留一个小圆球。\n\n目前只申请悬浮窗和通知；开始翻译时会引导开启随屏翻无障碍服务。你也可以先跳过，继续配置。")
+                .setPositiveButton("去设置") { _, _ ->
+                    awaitingOverlay = true
+                    try {
+                        leavingForSystemUi = true
+                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                    } catch (_: Exception) {
+                        awaitingOverlay = false
+                        leavingForSystemUi = false
+                        toast("无法打开权限页面，请到系统设置中为随屏翻开启悬浮窗权限。")
+                    }
+                }
+                .setNegativeButton("稍后设置") { _, _ -> captureAfterPermissions = false }
+                .show()
+            return
+        }
+        requestNotificationPermission()
+    }
+
+    private fun requestNotificationPermission() {
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !flow.getBoolean("notification_requested", false)) {
+            flow.edit().putBoolean("notification_requested", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+        } else {
+            finishPermissionGuide()
+        }
+    }
+
+    private fun finishPermissionGuide() {
+        if (!Settings.canDrawOverlays(this)) return
+        flow.edit().putBoolean("bubble_enabled", true).apply()
+        refreshSessionState()
+        if (captureAfterPermissions) {
+            captureAfterPermissions = false
+            explainCapture()
+        } else {
+            toast("悬浮球已就绪。配置完成后按返回或 Home，右侧会保留小球。")
+        }
+    }
+
+    private fun explainCapture() {
+        if (capturePending || isFinishing || TranslationService.isRunning) return
+        if (ScreenAccessService.instance != null) { startWindowTranslation(); return }
+        AlertDialog.Builder(this)
+            .setTitle("开启随屏翻无障碍服务")
+            .setMessage(
+                "为避免原文虚影和译文闪动，需要你手动开启「随屏翻 · 屏幕翻译」无障碍服务。\n\n" +
+                    "它用于读取当前应用窗口截图、判断滚动和显示不透明译文；不会自动点击或操作其他应用。只有你开启翻译时才采样。\n\n" +
+                    "截图在本地识别，识别文字发送到你配置的翻译接口。随时可通过小球或通知结束翻译，也可在系统设置关闭此服务。"
+            )
+            .setPositiveButton("去无障碍设置") { _, _ ->
+                awaitingAccess = true
+                leavingForSystemUi = true
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (_: Exception) {
+                    awaitingAccess = false
+                    leavingForSystemUi = false
+                    toast("请打开系统设置 → 无障碍 → 已下载的应用 → 随屏翻，开启后返回。")
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun startWindowTranslation() {
+        awaitingAccess = false
+        if (ScreenAccessService.instance == null || TranslationService.isRunning || capturePending) return
+        capturePending = true
+        try {
+            startForegroundService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_START))
+            toast("翻译已开启。打开要阅读的应用，停止滚动后即可翻译。")
+            moveTaskToBack(true)
+        } catch (_: Exception) {
+            toast("启动失败，请确认随屏翻无障碍服务已开启后重试。")
+        } finally {
+            capturePending = false
+        }
+        refreshSessionState()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_NOTIFICATIONS) {
+            refreshSessionState()
+            // Denying notification permission does not prevent a foreground capture session.
+            finishPermissionGuide()
+        }
+    }
+
+    private fun stopTranslation() {
+        if (TranslationService.isRunning) {
+            startService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_STOP))
+            stop.isEnabled = false
+            sessionStatus.text = "正在停止…"
+            stop.postDelayed({ if (!isDestroyed) refreshSessionState() }, 400)
+        } else {
+            refreshSessionState()
+        }
+    }
+
+    private fun refreshSessionState() {
+        if (!::sessionStatus.isInitialized) return
+        if (awaitingAccess && isSettingsVisible && ScreenAccessService.instance != null) {
+            startWindowTranslation()
+            return
+        }
+        val running = TranslationService.isRunning
+        val bubbleReady = flow.getBoolean("bubble_enabled", false) && Settings.canDrawOverlays(this)
+        val configured = secret.text.isNotBlank() && model.text.isNotBlank()
+        sessionBadge.text = when {
+            running -> "已开启"
+            capturePending -> "正在开启"
+            !Settings.canDrawOverlays(this) -> "待授权"
+            !configured -> "待配置"
+            else -> "未开启"
+        }
+        sessionStatus.text = when {
+            running -> TranslationService.statusText
+            !Settings.canDrawOverlays(this) -> "请先开启悬浮窗权限。"
+            !configured -> "请在「服务」页填写接口和模型。"
+            ScreenAccessService.instance == null -> "开始时将引导开启随屏翻无障碍服务。"
+            bubbleReady -> "悬浮球已就绪，离开后显示在右侧。"
+            else -> "点击开始屏幕翻译以开启。"
+        }
+        sessionStatus.setTextColor(secondary)
+        start.isEnabled = !running && !capturePending && !busy
+        start.text = when {
+            running -> "翻译运行中"
+            capturePending -> "正在开启…"
+            else -> "开始屏幕翻译"
+        }
+        stop.isEnabled = running
+        stop.visibility = if (running) View.VISIBLE else View.GONE
+        val overlay = if (Settings.canDrawOverlays(this)) "悬浮窗已授权" else "悬浮窗待授权"
+        val notification = if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) "通知已授权" else "通知未开启"
+        val access = if (ScreenAccessService.instance != null) "无障碍已开启" else "翻译需开启无障碍"
+        permissionsStatus.text = "$overlay  ·  $notification\n$access"
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isSettingsVisible = true
+        leavingForSystemUi = false
+        BubbleService.hide(this)
+        // A floating-menu auto toggle may update preferences while this Activity is behind
+        // the target app. Refresh pristine controls, but preserve an unsaved settings draft.
+        if (collectSettings() == loadedSettings) {
+            runCatching { repository.load() }.getOrNull()?.let { saved ->
+                if (saved != loadedSettings) {
+                    endpoint.setText(saved.baseUrl)
+                    secret.setText(saved.apiKey)
+                    model.setText(saved.model)
+                    language.setSelection(languages.indexOf(saved.targetLanguage).coerceAtLeast(0))
+                    region.setSelection(regions.indexOf(saved.region).coerceAtLeast(0))
+                    automatic.isChecked = saved.autoTranslate
+                    delay.progress = (saved.stableDelayMs.toInt() - 350).coerceIn(0, 1150)
+                    loadedSettings = saved
+                }
+            }
+        }
+        refreshSessionState()
+        sessionStatus.removeCallbacks(sessionRefresh)
+        sessionStatus.postDelayed(sessionRefresh, 1200)
+        if (awaitingOverlay) {
+            awaitingOverlay = false
+            if (Settings.canDrawOverlays(this)) requestNotificationPermission()
+            else toast("尚未允许悬浮窗，请授权后再开启。")
+        }
+    }
+
+    override fun onPause() {
+        isSettingsVisible = false
+        sessionStatus.removeCallbacks(sessionRefresh)
+        super.onPause()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!leavingForSystemUi && !closingApp) showStandbyBubble()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == ACTION_REQUEST_CAPTURE) {
+            intent.action = null
+            window.decorView.post { if (!isFinishing && !isDestroyed) beginStart() }
+        }
+    }
+
+    @Deprecated("Back dispatch fallback")
+    override fun onBackPressed() { minimizeToBubble() }
+
+    private fun showStandbyBubble() {
+        if (!TranslationService.isRunning && flow.getBoolean("bubble_enabled", false) && Settings.canDrawOverlays(this)) {
+            BubbleService.show(this)
+        }
+    }
+
+    private fun minimizeToBubble() {
+        if (capturePending) return
+        showStandbyBubble()
+        moveTaskToBack(true)
+    }
+
+    private fun exitApplication() {
+        closingApp = true
+        flow.edit().putBoolean("bubble_enabled", false).apply()
+        BubbleService.hide(this)
+        if (TranslationService.isRunning) {
+            startService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_EXIT))
+        }
+        finishAndRemoveTask()
+    }
+
+    private fun showBackgroundHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("小米 / HyperOS 后台设置")
+            .setMessage("如果小球被系统关闭，或点击小球不能打开设置，请在手机的应用设置中检查：\n\n• 悬浮窗权限\n• 后台弹出界面（若系统提供）\n• 电池策略是否限制后台运行\n\n翻译需要在无障碍设置的「已下载的应用」中开启「随屏翻 · 屏幕翻译」。若系统提示受限设置，请先在随屏翻的应用信息页面查看是否有「允许受限设置」选项，确认后由你手动开启。")
+            .setPositiveButton("打开应用设置") { _, _ ->
+                leavingForSystemUi = true
+                runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+                    .onFailure { leavingForSystemUi = false; toast("请手动进入系统设置 → 应用 → 随屏翻。") }
+            }.setNegativeButton("知道了", null).show()
+    }
+
+    private fun showDiagnostics() {
+        val report = CrashDiagnostics.report(this)
+        AlertDialog.Builder(this).setTitle("本机诊断信息").setMessage(report)
+            .setPositiveButton("复制") { _, _ ->
+                getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("随屏翻诊断", report))
+                toast("已复制诊断信息，不包含 API Key 或屏幕文字。")
+            }.setNegativeButton("关闭", null).show()
+    }
+
+    @Deprecated("Keep unsaved credentials in memory only across configuration changes")
+    override fun onRetainNonConfigurationInstance(): Any = Draft(collectSettings(), loadedSettings, selectedPage)
+
+    override fun onDestroy() {
+        if (::sessionStatus.isInitialized) sessionStatus.removeCallbacks(sessionRefresh)
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private fun updateDelayLabel() {
+        if (::delay.isInitialized) delayLabel.text = "画面稳定等待：${delay.progress + 350} 毫秒"
+    }
+
+    private fun card(parent: LinearLayout): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val shadowSpace = if (appearance.isNeo) 6 else 0
+        setPadding(dp(appearance.spacing), dp(appearance.spacing), dp(appearance.spacing + shadowSpace), dp(appearance.spacing + shadowSpace))
+        background = StyleSurfaces.surface(this@MainActivity, appearance)
+        parent.addView(this, layout(bottom = if (appearance.isNeo) 20 else 16))
+    }
+
+    private fun label(value: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        if (bold) typeface = Typeface.create(when {
+            appearance.isNeo -> "sans-serif-black"
+            appearance.isGhibli && size >= 17f -> "serif"
+            else -> "sans-serif-medium"
+        }, if (appearance.isNeo) Typeface.BOLD else Typeface.NORMAL)
+        setLineSpacing(dp(3).toFloat(), 1.05f)
+    }
+
+    private fun input(parent: LinearLayout, title: String, placeholder: String, value: String): EditText {
+        val caption = label(title, 13f, foreground, true)
+        parent.addView(caption, layout(bottom = 7))
+        return EditText(this).apply {
+            id = View.generateViewId()
+            caption.labelFor = id
+            hint = placeholder
+            setText(value)
+            textSize = 14f
+            setTextColor(this@MainActivity.foreground)
+            setHintTextColor(secondary)
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            background = rounded(appearance.surfaceAlt, (appearance.buttonRadius / 2).coerceAtLeast(8).toFloat(), borderColor)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            minHeight = dp(48)
+            parent.addView(this, layout(bottom = 16))
+        }
+    }
+
+    private fun spinner(parent: LinearLayout, title: String, values: List<String>, selected: Int): Spinner {
+        val caption = label(title, 13f, foreground, true)
+        parent.addView(caption, layout(bottom = 6))
+        val widgetContext = ContextThemeWrapper(this, appearanceStyle())
+        return Spinner(widgetContext, Spinner.MODE_DROPDOWN).apply {
+            id = View.generateViewId()
+            caption.labelFor = id
+            adapter = object : ArrayAdapter<String>(widgetContext, android.R.layout.simple_spinner_item, values) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    super.getView(position, convertView, parent).apply {
+                        val textView = this as TextView
+                        textView.setTextColor(this@MainActivity.foreground)
+                        textView.textSize = 15f
+                        textView.maxLines = 2
+                        textView.setSingleLine(false)
+                        if (appearance.isCorporate) {
+                            val arrow = widgetContext.getDrawable(android.R.drawable.arrow_down_float)?.mutate()?.apply {
+                                setTint(secondary)
+                                setBounds(0, 0, dp(14), dp(14))
+                            }
+                            textView.setCompoundDrawablesRelative(null, null, arrow, null)
+                            textView.compoundDrawablePadding = dp(8)
+                        }
+                    }
+                override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    super.getDropDownView(position, convertView, parent).apply {
+                        val textView = this as TextView
+                        textView.setTextColor(this@MainActivity.foreground)
+                        setBackgroundColor(appearance.surface)
+                        textView.textSize = 15f
+                        setPadding(dp(18), dp(13), dp(18), dp(13))
+                        textView.minHeight = dp(48)
+                    }
+            }.also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            setSelection(selected.coerceAtLeast(0))
+            background = rounded(appearance.surfaceAlt, (appearance.buttonRadius / 2).coerceAtLeast(8).toFloat(), borderColor)
+            setPopupBackgroundDrawable(rounded(appearance.surface, appearance.radius.toFloat(), borderColor))
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            minimumHeight = dp(50)
+            parent.addView(this, layout(bottom = 16))
+        }
+    }
+
+    private fun button(value: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
+        text = value
+        textSize = 14f
+        isAllCaps = false
+        typeface = Typeface.create(if (appearance.isNeo) "sans-serif-black" else if (appearance.isVapor) "monospace" else "sans-serif-medium",
+            if (appearance.isNeo) Typeface.BOLD else Typeface.NORMAL)
+        setTextColor(android.content.res.ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(if (primary) appearance.onAccent else accentText, appearance.disabled)
+        ))
+        val fill = if (primary) { if (appearance.isNeo) appearance.brandPink else accent } else appearance.surfaceAlt
+        val face = StyleSurfaces.surface(this@MainActivity, appearance, fill, appearance.buttonRadius,
+            if (appearance.isNeo || appearance.isVapor) borderColor else null)
+        background = if (appearance.isNeo) face else android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(if (appearance.isDark) 0x30FFFFFF else 0x18000000), face, null)
+        minHeight = dp(50)
+        minimumWidth = 0
+        setPadding(dp(8), dp(8), dp(8), dp(8))
+        elevation = 0f
+        stateListAnimator = null
+        StyleSurfaces.bindPress(this, appearance)
+        setOnClickListener { action() }
+    }
+
+    private fun row() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun layout(top: Int = 0, bottom: Int = 0) = LinearLayout.LayoutParams(-1, -2).apply {
+        topMargin = dp(top)
+        bottomMargin = dp(bottom)
+    }
+
+    private fun weighted(left: Int = 0, weight: Float = 1f) = LinearLayout.LayoutParams(0, -2, weight).apply {
+        leftMargin = dp(left)
+    }
+
+    private fun rounded(color: Int, radius: Float, stroke: Int? = null): Drawable =
+        StyleSurfaces.surface(this, appearance, color,
+            if (appearance.isNeo) 0 else if (appearance.isVapor) minOf(4, radius.toInt()) else radius.toInt(),
+            stroke, shadow = false)
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+
+    companion object {
+        const val ACTION_REQUEST_CAPTURE = "com.screentranslator.app.REQUEST_CAPTURE"
+        @Volatile var isSettingsVisible: Boolean = false
+            private set
+        private const val REQUEST_NOTIFICATIONS = 1002
+    }
+}
+

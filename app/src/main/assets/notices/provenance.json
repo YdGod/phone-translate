@@ -1,0 +1,31 @@
+[
+  {
+    "file": "LICENSE-onnxruntime.txt",
+    "bytes": 1094,
+    "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674",
+    "package": "onnxruntime",
+    "version": "1.31.1",
+    "source": "C:\\Users\\zxy\\AppData\\Roaming\\Python\\Python314\\site-packages\\onnxruntime\\LICENSE",
+    "recordVerified": true,
+    "upstreamReference": "https://github.com/microsoft/onnxruntime/blob/main/LICENSE",
+    "note": "Verbatim file from installed Python distribution with matching version; not claimed extracted from Android AAR."
+  },
+  {
+    "file": "ThirdPartyNotices-onnxruntime.txt",
+    "bytes": 344457,
+    "sha256": "c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622",
+    "package": "onnxruntime",
+    "version": "1.31.1",
+    "source": "C:\\Users\\zxy\\AppData\\Roaming\\Python\\Python314\\site-packages\\onnxruntime\\ThirdPartyNotices.txt",
+    "recordVerified": true,
+    "upstreamReference": "https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt",
+    "note": "Verbatim file from installed Python distribution with matching version; not claimed extracted from Android AAR."
+  },
+  {
+    "file": "LICENSE-1DS-from-AAR.txt",
+    "bytes": 11358,
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "source": "D:\\phone translate\\app\\libs\\onnxruntime-android-1.31.1.aar!classes.jar!META-INF/LICENSE-1DS",
+    "note": "Actual bundled dependency notice; not the general ONNX Runtime license."
+  }
+]

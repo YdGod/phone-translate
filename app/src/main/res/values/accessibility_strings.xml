@@ -1,0 +1,4 @@
+<resources>
+    <string name="screen_access_service_name">随屏翻 · 屏幕翻译</string>
+    <string name="screen_access_service_description">开启翻译时读取当前应用的窗口截图，在原位置显示译文，无需隐藏译文反复采样。屏幕文字由本机识别后发送至你配置的翻译接口。此服务不点击、不操作其他应用；可随时在随屏翻中结束翻译或在此关闭服务。</string>
+</resources>

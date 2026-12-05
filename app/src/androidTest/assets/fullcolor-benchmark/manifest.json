@@ -1,0 +1,242 @@
+{
+  "schemaVersion": 1,
+  "retrievedOn": "2026-12-04",
+  "purpose": "Private local engineering evaluation; not included in production APK",
+  "productionApkAsset": false,
+  "selectionPlan": "sampling-plan.json",
+  "randomSeed": "2026-12-04-fullcolor-v046",
+  "samplingMethod": "Within each language stratum, rank eligible candidate IDs by ascending SHA256(UTF8(seed + | + id)); take first3. Plan recorded before downloads, visual checks, or OCR. Convenience source pool; not uniform sampling of the Internet or statistical representativeness.",
+  "samplingLimitation": "Language-stratified deterministic pseudo-random draw from an explicitly listed convenience pool of two series. Not a uniform sample of online comics and not statistical representativeness. Japanese source is a Japanese-localized French-origin color webcomic, not necessarily native Japanese vertical typography.",
+  "exclusions": "Theft pages selected initially were excluded solely because they were monochrome, before OCR. Original plan and rejected source are retained.",
+  "groundTruthNote": "Short manually transcribed spot checks, not full-page ground truth. Normalize whitespace, punctuation, Unicode width and case; report omissions separately. Do not silently correct OCR to match these snippets.",
+  "apiUse": "No text has been sent to any translation API by this collection task. Root must obtain or verify authorization for these new samples before external translation.",
+  "samples": [
+    {
+      "id": "ja-pepper-e06-p05",
+      "filename": "ja-pepper-e06-p05.jpg",
+      "language": "ja",
+      "title": "Pepper & Carrot — Episode6, page5 (Japanese)",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep06_The-Potion-Contest.html",
+      "sourceDownload": "https://www.peppercarrot.com/0_sources/ep06_The-Potion-Contest/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E06P05.jpg",
+      "selectionRank": "0776864C7F825A4158D3AD76AC9BA8FC7B2D3DC46295165E9DE04E98E95C09D1",
+      "visualEligibility": "Manually verified complete color artwork and readable source lettering before any OCR test",
+      "width": 1200,
+      "height": 1660,
+      "bytes": 735863,
+      "sha256": "91F45F94CF75ABD1532127696045E15BE38327C720FABCED1CC95E26DD93D1D0",
+      "derivation": "Original downloaded JPEG, no crop/relettering/color change/resize",
+      "readingOrder": "Horizontal dialogue and captions; panels normally left-to-right/top-to-bottom",
+      "testFeatures": [
+        "full watercolor color",
+        "dense horizontal Japanese dialogue",
+        "large italic sound effects",
+        "outlined lettering across dark colored artwork",
+        "different type sizes",
+        "irregular white balloons"
+      ],
+      "groundTruthSnippets": [
+        "コリアンダーはこの奇跡の魔法薬で死を否定しました",
+        "ゴージャスの魔法薬",
+        "パチパチ"
+      ],
+      "manualChineseMeaning": [
+        "科里安德的奇迹魔药否定了死亡",
+        "华丽魔药",
+        "拍手拟声"
+      ],
+      "author": "David Revoy",
+      "translationCredit": "Japanese translation: guruguru; contribution credit on episode page",
+      "requiredCredit": "Pepper & Carrot by David Revoy; Japanese translation guruguru; CC BY4.0",
+      "license": "CC BY4.0",
+      "licenseSource": "https://www.peppercarrot.com/en/about/index.html",
+      "licenseSummary": "Official site states webcomics, translations and artwork are CC BY4.0 unless otherwise noted. Retain author/translator credit and link, identify derivative changes."
+    },
+    {
+      "id": "ja-pepper-e03-p05",
+      "filename": "ja-pepper-e03-p05.jpg",
+      "language": "ja",
+      "title": "Pepper & Carrot — Episode3, page5 (Japanese)",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "sourceDownload": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P05.jpg",
+      "selectionRank": "2C7B46AF7EFB586429F92B66C877EC8FE4877C2B8C9CB34FE7C80381499EB7DB",
+      "visualEligibility": "Manually verified complete color artwork and readable source lettering before any OCR test",
+      "width": 1200,
+      "height": 1660,
+      "bytes": 774909,
+      "sha256": "828CBD36371D1C7DC0ABDCCBA7A12BDDB02DE8D19E5542C3489E9830BE33C3DF",
+      "derivation": "Original downloaded JPEG, no crop/relettering/color change/resize",
+      "readingOrder": "Horizontal dialogue and captions; panels normally left-to-right/top-to-bottom",
+      "testFeatures": [
+        "full watercolor color",
+        "deep blue and textured green artwork",
+        "horizontal Japanese",
+        "large irregular balloons",
+        "ordinary dialogue control case"
+      ],
+      "groundTruthSnippets": [
+        "まず最初に、この黒雲から霧の真珠を集めて",
+        "次は呪われたジャングルからの赤い果実"
+      ],
+      "manualChineseMeaning": [
+        "先从黑云中采集雾之珍珠",
+        "再去被诅咒的丛林采红色果实"
+      ],
+      "author": "David Revoy",
+      "translationCredit": "Japanese translation: guruguru; contribution credit on episode page",
+      "requiredCredit": "Pepper & Carrot by David Revoy; Japanese translation guruguru; CC BY4.0",
+      "license": "CC BY4.0",
+      "licenseSource": "https://www.peppercarrot.com/en/about/index.html",
+      "licenseSummary": "Official site states webcomics, translations and artwork are CC BY4.0 unless otherwise noted. Retain author/translator credit and link, identify derivative changes."
+    },
+    {
+      "id": "ja-pepper-e03-p06",
+      "filename": "ja-pepper-e03-p06.jpg",
+      "language": "ja",
+      "title": "Pepper & Carrot — Episode3, page6 (Japanese)",
+      "sourcePage": "https://www.peppercarrot.com/ja/webcomic/ep03_The-secret-ingredients.html",
+      "sourceDownload": "https://www.peppercarrot.com/0_sources/ep03_The-secret-ingredients/low-res/ja_Pepper-and-Carrot_by-David-Revoy_E03P06.jpg",
+      "selectionRank": "442E7290193F82B59409EF1148295366CAC4EE116BAD362DD50E949C90930DE9",
+      "visualEligibility": "Manually verified complete color artwork and readable source lettering before any OCR test",
+      "width": 1200,
+      "height": 1660,
+      "bytes": 732791,
+      "sha256": "2FCC5766280CD04A57D0D4F883B314BCE383FC5542CF0992CFF6A95F19F1A8BF",
+      "derivation": "Original downloaded JPEG, no crop/relettering/color change/resize",
+      "readingOrder": "Horizontal dialogue and captions; panels normally left-to-right/top-to-bottom",
+      "testFeatures": [
+        "full watercolor color",
+        "orange red and purple textured backgrounds",
+        "horizontal Japanese",
+        "small and large balloons",
+        "ordinary dialogue control case"
+      ],
+      "groundTruthSnippets": [
+        "火山の谷に住むフェニックスの卵の殻",
+        "若いドラゴン牛のミルクを一滴"
+      ],
+      "manualChineseMeaning": [
+        "火山谷中凤凰的蛋壳",
+        "一滴年轻龙牛的奶"
+      ],
+      "author": "David Revoy",
+      "translationCredit": "Japanese translation: guruguru; contribution credit on episode page",
+      "requiredCredit": "Pepper & Carrot by David Revoy; Japanese translation guruguru; CC BY4.0",
+      "license": "CC BY4.0",
+      "licenseSource": "https://www.peppercarrot.com/en/about/index.html",
+      "licenseSummary": "Official site states webcomics, translations and artwork are CC BY4.0 unless otherwise noted. Retain author/translator credit and link, identify derivative changes."
+    },
+    {
+      "id": "en-nemo-1906-01-21",
+      "filename": "en-nemo-1906-01-21.jpg",
+      "language": "en",
+      "title": "Little Nemo in Slumberland —1906-01-21",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-01-21.jpg",
+      "sourceDownload": "https://upload.wikimedia.org/wikipedia/commons/4/4a/Little_Nemo_1906-01-21.jpg",
+      "selectionRank": "129E93D16C7044FA1ED967B7519467A1200B19CCA346EBD4FD5DD95BDD10A0A7",
+      "visualEligibility": "Manually verified complete color artwork and readable source lettering before any OCR test",
+      "width": 1752,
+      "height": 2320,
+      "bytes": 661035,
+      "sha256": "B5CAA508B725776FB2AB875FA2694DAFB89403D4C25FA374919CFA45209DA3D4",
+      "derivation": "Original downloaded JPEG, no crop/relettering/color change/resize",
+      "readingOrder": "Horizontal dialogue and captions; panels normally left-to-right/top-to-bottom",
+      "testFeatures": [
+        "fullcolor historical newspaper scan",
+        "aged paper and print texture",
+        "decorative display title",
+        "tiny handwritten uppercase balloons",
+        "dense colored caption strips",
+        "irregular balloon shapes"
+      ],
+      "groundTruthSnippets": [
+        "THE ROOF MUST BE OFF WHAT SHALL I DO",
+        "I CAN'T GET OUT I'M STUCK HERE"
+      ],
+      "manualChineseMeaning": [
+        "屋顶一定是没了，我该怎么办",
+        "我出不去了，被困在这里了"
+      ],
+      "author": "Winsor McCay (1869-1934)",
+      "requiredCredit": "Little Nemo in Slumberland, Winsor McCay, 1906-01-21; scan via Wikimedia Commons, original source archive.org",
+      "license": "PD-US (as marked by Commons)",
+      "licenseSource": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-01-21.jpg",
+      "licenseSummary": "Source marks the historical1906 work/scan public domain in the United States. Creator, publication date and source are retained; this manifest does not assert a jurisdiction-specific legal conclusion."
+    },
+    {
+      "id": "en-nemo-1906-01-07",
+      "filename": "en-nemo-1906-01-07.jpg",
+      "language": "en",
+      "title": "Little Nemo in Slumberland —1906-01-07",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-01-07.jpg",
+      "sourceDownload": "https://upload.wikimedia.org/wikipedia/commons/7/7d/Little_Nemo_1906-01-07.jpg",
+      "selectionRank": "31D75A4C1B8EF5C36619B4760276744B5F4A13260FB89DE2EF9B416DC919DEE9",
+      "visualEligibility": "Manually verified complete color artwork and readable source lettering before any OCR test",
+      "width": 1764,
+      "height": 2311,
+      "bytes": 730872,
+      "sha256": "CFC5538C278AD5380B25E10307955B0E55A47636F790A095A36446732180D55A",
+      "derivation": "Original downloaded JPEG, no crop/relettering/color change/resize",
+      "readingOrder": "Horizontal dialogue and captions; panels normally left-to-right/top-to-bottom",
+      "testFeatures": [
+        "fullcolor historical newspaper scan",
+        "yellow and blue colored panels",
+        "decorative title lettering",
+        "tiny handlettered dialogue",
+        "dense narrative strips",
+        "historical stereotyped depictions"
+      ],
+      "groundTruthSnippets": [
+        "SOME ONE COME AND HELP ME",
+        "YOU ARE ONLY DREAMING"
+      ],
+      "manualChineseMeaning": [
+        "来个人帮帮我",
+        "你只是在做梦"
+      ],
+      "author": "Winsor McCay (1869-1934)",
+      "requiredCredit": "Little Nemo in Slumberland, Winsor McCay, 1906-01-07; scan via Wikimedia Commons, original source archive.org",
+      "license": "PD-US (as marked by Commons)",
+      "licenseSource": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-01-07.jpg",
+      "licenseSummary": "Source marks the historical1906 work/scan public domain in the United States. Creator, publication date and source are retained; this manifest does not assert a jurisdiction-specific legal conclusion."
+    },
+    {
+      "id": "en-nemo-1906-02-11",
+      "filename": "en-nemo-1906-02-11.jpg",
+      "language": "en",
+      "title": "Little Nemo in Slumberland —1906-02-11",
+      "sourcePage": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-02-11.jpg",
+      "sourceDownload": "https://upload.wikimedia.org/wikipedia/commons/3/3e/Little_Nemo_1906-02-11.jpg",
+      "selectionRank": "44AF200B808E2669089ABF697DB17343CCD067B6CCAE1FD4F6675475724EA807",
+      "visualEligibility": "Manually verified complete color artwork and readable source lettering before any OCR test",
+      "width": 1748,
+      "height": 2337,
+      "bytes": 824140,
+      "sha256": "B9115B9143CF1CB428CF535DA69D741A6E07B73B5F27752FBE03829758494B95",
+      "derivation": "Original downloaded JPEG, no crop/relettering/color change/resize",
+      "readingOrder": "Horizontal dialogue and captions; panels normally left-to-right/top-to-bottom",
+      "testFeatures": [
+        "fullcolor historical newspaper scan",
+        "ornamental multicolor framing",
+        "display serif title",
+        "tiny handlettered dialogue",
+        "text on patterned color surfaces",
+        "dense caption strips"
+      ],
+      "groundTruthSnippets": [
+        "I WILL SHOW HIM THE WAY",
+        "OPEN THE DOOR AND STEP INSIDE BE QUICK",
+        "YOU ARE ONLY PAPER"
+      ],
+      "manualChineseMeaning": [
+        "我会给他带路",
+        "开门进去，快一点",
+        "你只是纸做的"
+      ],
+      "author": "Winsor McCay (1869-1934)",
+      "requiredCredit": "Little Nemo in Slumberland, Winsor McCay, 1906-02-11; scan via Wikimedia Commons, original source archive.org",
+      "license": "PD-US (as marked by Commons)",
+      "licenseSource": "https://commons.wikimedia.org/wiki/File:Little_Nemo_1906-02-11.jpg",
+      "licenseSummary": "Source marks the historical1906 work/scan public domain in the United States. Creator, publication date and source are retained; this manifest does not assert a jurisdiction-specific legal conclusion."
+    }
+  ]
+}

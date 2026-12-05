@@ -1,0 +1,7 @@
+Manga OCR by kha-white and contributors; original model kha-white/manga-ocr-base.
+Quantized ONNX conversion by onnx-community: https://huggingface.co/onnx-community/manga-ocr-base-ONNX
+Original code/model: https://github.com/kha-white/manga-ocr and https://huggingface.co/kha-white/manga-ocr-base
+Apache License 2.0; see LICENSE-manga-ocr.txt. Local, limited OCR fallback only. Image crops are never uploaded by this component.
+Encoder SHA256 ddd1af56963093795705fa38da6ce7e6567d1658e7c7359db7e13fcd37dbf279
+Decoder SHA256 2e7177d2b0a59f1c612b694ed70c13971bee765cc2b2bc7bc9376e4753652f27
+Vocab SHA256 344fbb6b8bf18c57839e924e2c9365434697e0227fac00b88bb4899b78aa594d
