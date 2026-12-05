@@ -37,8 +37,9 @@ class SettingsRepository(context: Context) {
             apiKey = apiKey,
             model = preferences.getString("model", "").orEmpty(),
             targetLanguage = preferences.getString("target_language", "简体中文").orEmpty(),
-            // Upgrade older installs as well: source script is now detected automatically.
-            ocrScript = "auto",
+            // Ignore the retired ocr_script preference when upgrading to the new selector.
+            ocrScript = preferences.getString("source_ocr_script", "auto")
+                ?.takeIf { it in LanguageCatalog.sourceScripts } ?: "auto",
             autoTranslate = preferences.getBoolean("auto_translate", true),
             stableDelayMs = preferences.getLong("stable_delay_ms", 650L).coerceIn(350L, 3000L),
             region = preferences.getString("region", "full").orEmpty(),
@@ -57,7 +58,7 @@ class SettingsRepository(context: Context) {
             .putString("api_key_encrypted", encrypted)
             .putString("model", settings.model.trim())
             .putString("target_language", settings.targetLanguage.trim())
-            .putString("ocr_script", settings.ocrScript)
+            .putString("source_ocr_script", settings.ocrScript)
             .putBoolean("auto_translate", settings.autoTranslate)
             .putLong("stable_delay_ms", settings.stableDelayMs.coerceIn(350L, 3000L))
             .putString("region", settings.region)

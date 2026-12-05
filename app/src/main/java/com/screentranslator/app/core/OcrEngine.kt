@@ -44,18 +44,19 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
      * The consumer may enqueue translation and return while the remaining recognizers run.
      * All passes use this same original bitmap, never a screenshot of newly painted translations.
      */
-    suspend fun recognizeProgressively(bitmap: Bitmap, region: String,
+    suspend fun recognizeProgressively(bitmap: Bitmap, region: String, script: String = "auto",
         onProgress: suspend (List<ScreenText>) -> Unit): List<ScreenText> = mutex.withLock {
         val input = OcrInput.prepare(bitmap)
         try {
-            val scripts = priority.orderedScripts()
-            lastScriptOrder = scripts.toList()
+            val scripts = if (script in SCRIPTS) listOf(script) else priority.orderedScripts()
             recognizeInput(bitmap, input, scripts, region, onProgress)
         } finally { input.close() }
     }
 
     private suspend fun recognizeInput(bitmap: Bitmap, input: OcrInput, scripts: List<String>, region: String,
         onProgress: (suspend (List<ScreenText>) -> Unit)? = null): List<ScreenText> {
+        lastScriptOrder = scripts
+        val fixedScript = scripts.singleOrNull()
         val area = FrameAnalysis.region(bitmap.width, bitmap.height, region)
         lastEnhancementSummary = "正在识别基础文字"
         val candidates = mutableListOf<OcrCandidate>()
@@ -171,17 +172,20 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
         var discoveryPasses = 0
         if (enhanceOcr) {
             val plans = withContext(Dispatchers.Default) {
-                OcrEnhancement.discoveryPlan(bitmap, candidates, region) + OcrEnhancement.plan(bitmap, candidates, region)
+                OcrEnhancement.discoveryPlan(bitmap, candidates, region, fixedScript) +
+                    OcrEnhancement.plan(bitmap, candidates, region, fixedScript)
             }
             lastEnhancementSummary = "正在补查细小及描边文字（${plans.size} 个局部/变换视图）"
             for (plan in plans) {
                 currentCoroutineContext().ensureActive()
+                // A previously loaded recognizer can be cached from a different mode.
+                if (plan.script !in scripts) continue
+                val recognizer = recognizers[plan.script] ?: continue
                 var variant: OcrVariantInput? = null
                 var acceptedInPass = false
                 try {
                     withContext(Dispatchers.Default) { variant = OcrVariantInput.prepare(bitmap, plan.area, plan.mode, plan.scale) }
                     val frame = variant ?: continue
-                    val recognizer = recognizers[plan.script] ?: continue
                     val raw = withContext(NonCancellable) { recognizer.process(InputImage.fromBitmap(frame.bitmap, 0)).await() }
                     currentCoroutineContext().ensureActive()
                     extraPasses++
@@ -215,7 +219,8 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
         }
         var mangaAttempts = 0
         var mangaAccepted = 0
-        if (enhanceOcr && mangaOcr != null) {
+        val mangaRecognizer = mangaOcr?.takeIf { enhanceOcr && "japanese" in scripts }
+        if (mangaRecognizer != null) {
             val blocks = mergedBlocks(bitmap, candidates, confirmedVertical, colors, surfaces)
             val proposals = try {
                 withContext(Dispatchers.Default) {
@@ -228,7 +233,7 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
                 mangaAttempts++
                 lastEnhancementSummary = "补充识别 $extraPasses 轮 · 漫画局部识别中 $mangaAttempts/${proposals.size}"
                 // Use the original crop: reflowing glyph cells destroys contextual cues for this model.
-                val recognized = mangaOcr.recognize(bitmap, proposal.cropBounds)
+                val recognized = mangaRecognizer.recognize(bitmap, proposal.cropBounds)
                 // A partial intersection cannot authorize replacing a longer existing
                 // paragraph. Keep it intact, including in the full-text panel.
                 val replacementBounds = Rect(proposal.textBounds).apply { inset(-2, -2) }
@@ -259,14 +264,14 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
             }
         }
         lastEnhancementSummary = "补充识别 $extraPasses 轮（轮廓补查 $discoveryPasses 轮）· 接纳 $extraCandidates 个候选；漫画局部 $mangaAttempts 处 · 接纳 $mangaAccepted 处"
-        mangaOcr?.unavailableReason?.let { lastEnhancementSummary += " · 本地漫画模型不可用 ($it)" }
+        mangaRecognizer?.unavailableReason?.let { lastEnhancementSummary += " · 本地漫画模型不可用 ($it)" }
         val result = mergedBlocks(bitmap, candidates, confirmedVertical, colors, surfaces)
         if (onProgress != null) {
             if (result != lastProgress) onProgress(result)
             currentCoroutineContext().ensureActive()
             // Never reinforce a script merely because a different recognizer failed or
             // the user cancelled before all alternatives had a chance to run.
-            if (completed == scripts.size) {
+            if (completed == SCRIPTS.size) {
                 val evidence = withContext(Dispatchers.Default) {
                     val selected = OcrSelection.merge(candidates.sortedBy { SCRIPTS.indexOf(it.script) })
                     selected.map { block -> OcrScriptPriority.Evidence(block.text,

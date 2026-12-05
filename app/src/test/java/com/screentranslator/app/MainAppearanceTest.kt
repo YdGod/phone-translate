@@ -6,6 +6,7 @@ import android.widget.EditText
 import android.widget.Spinner
 import android.widget.Switch
 import com.screentranslator.app.data.AppSettings
+import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.ui.AppAppearance
 import org.junit.Assert.*
 import org.junit.Before
@@ -36,6 +37,7 @@ class MainAppearanceTest {
             field<EditText>(activity, "secret").setText("test-only-unsaved-key")
             field<EditText>(activity, "model").setText("unsaved-model")
             field<Spinner>(activity, "language").setSelection(3)
+            field<Spinner>(activity, "sourceLanguage").setSelection(4)
             field<Switch>(activity, "automatic").isChecked = false
             val before = collect(activity)
             val stored = activity.getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE).all.toMap()
@@ -47,6 +49,29 @@ class MainAppearanceTest {
                 assertEquals(stored, activity.getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE).all)
             }
             assertTrue(shadowOf(activity).allStartedServices.isEmpty())
+        }
+    }
+
+    @Test fun sourceLanguageDefaultsToDetectionAndPersistsIndependentlyOfTranslationLanguage() {
+        val app = RuntimeEnvironment.getApplication()
+        val preferences = app.getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE)
+        preferences.edit().putString("ocr_script", "korean").commit()
+        val repository = SettingsRepository(app)
+        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+            val activity = controller.setup().get()
+            val source = field<Spinner>(activity, "sourceLanguage")
+            assertEquals("自动检测", source.selectedItem)
+            assertEquals("auto", collect(activity).ocrScript)
+            source.setSelection(3)
+            field<Spinner>(activity, "language").setSelection(2)
+            assertEquals("日语", source.selectedItem)
+            repository.save(collect(activity))
+        }
+        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+            val activity = controller.setup().get()
+            assertEquals("日语", field<Spinner>(activity, "sourceLanguage").selectedItem)
+            assertEquals("japanese", collect(activity).ocrScript)
+            assertEquals("English", collect(activity).targetLanguage)
         }
     }
 

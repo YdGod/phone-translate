@@ -187,7 +187,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                 updateDiagnostics()
                 var shown = emptyList<com.screentranslator.app.core.ScreenText>()
                 val result = ProgressiveTranslation(cache).run(
-                    recognize = { emit -> ocr.recognizeProgressively(snapshot, settings.region, emit) },
+                    recognize = { emit -> ocr.recognizeProgressively(snapshot, settings.region, settings.ocrScript, emit) },
                     translate = { texts, emit -> client.translateIncrementally(settings, texts, emit) },
                 ) { progress ->
                     ensureActive()
@@ -216,7 +216,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                     if (progress.complete) setStatus(summary.status())
                     else if (summary.changed + summary.unchanged > 0) {
                         setStatus("已处理 ${summary.changed + summary.unchanged}/${summary.recognized} 个区域 · " +
-                            if (progress.ocrComplete) "正在翻译剩余文字…" else "正在补查其他文字…")
+                            if (progress.ocrComplete) "正在翻译剩余文字…" else "正在补查文字…")
                     } else if (summary.recognized > 0) setStatus("正在翻译 ${summary.recognized} 个文字区域…")
                 }
                 if (result.blocks.isEmpty()) {
@@ -247,6 +247,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
         }
         if (pausedForSettings) {
             pausedForSettings = false
+            lastSettingsRead = 0L
             gate.reset()
         }
         return false
@@ -333,7 +334,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
         val regionName = when (config.region) { "center" -> "画面中部"; "bottom" -> "画面下部"; else -> "整个应用画面" }
         val frameSize = lastBitmap?.takeUnless { it.isRecycled }?.let { "${it.width}×${it.height}" } ?: "暂无"
         diagnosticSummary = "接收画面 $receivedFrames · 有效采样 $cleanFrames · 最近识别 $recognizedBlocks 区域 · 译文有变化 $translatedBlocks 区域 · 原样保留 $unchangedBlocks 区域\n" +
-            "识别范围 $regionName · 最近截图 $frameSize\n" +
+            "原文语言 ${LanguageCatalog.sourceScripts.getValue(config.ocrScript)} · 识别范围 $regionName · 最近截图 $frameSize\n" +
             "画面显示 ${renderingSummary.displayed} · 适配显示 ${renderingSummary.adapted} · 坐标无效 ${renderingSummary.invalidGeometry} · 等待译文 ${renderingSummary.noTranslation}\n" +
             "$timingSummary\n${ocr.lastEnhancementSummary}"
     }

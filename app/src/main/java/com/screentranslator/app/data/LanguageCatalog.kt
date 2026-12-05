@@ -3,6 +3,15 @@ package com.screentranslator.app.data
 /** Target language identity is independent of the scripts supported by local OCR. */
 object LanguageCatalog {
     data class Language(val label: String, val tag: String)
+
+    val sourceScripts = linkedMapOf(
+        "auto" to "自动检测",
+        "latin" to "英语等拉丁字母语言",
+        "chinese" to "中文（简体／繁体）",
+        "japanese" to "日语",
+        "korean" to "韩语",
+    )
+
     // Original labels remain stable across upgrades.
     val targets = listOf(
         Language("简体中文", "zh-Hans"), Language("繁體中文", "zh-Hant"),

@@ -78,16 +78,18 @@ class NoPromoInterfaceTest {
         }
     }
 
-    @Test fun startAndTargetLanguageFitTheInitial320By640ViewportInEveryTheme() {
+    @Test fun startAndLanguageSelectorsFitTheInitial320By640ViewportInEveryTheme() {
         for (theme in AppAppearance.all) {
             AppAppearance.save(RuntimeEnvironment.getApplication(), theme.id)
             Robolectric.buildActivity(MainActivity::class.java).use { controller ->
                 val activity = controller.setup().get()
                 layoutPhone(activity)
                 val start = field<Button>(activity, "start")
+                val sourceLanguage = field<Spinner>(activity, "sourceLanguage")
                 val language = field<Spinner>(activity, "language")
                 val save = field<Button>(activity, "saveButton")
                 assertFullyVisibleInFirstViewport(theme.id, start)
+                assertFullyVisibleInFirstViewport(theme.id, sourceLanguage)
                 assertFullyVisibleInFirstViewport(theme.id, language)
                 assertFullyVisibleInFirstViewport(theme.id, save)
                 assertTrue("${theme.id}: start is actionable before configuration validation", start.isEnabled && start.hasOnClickListeners())

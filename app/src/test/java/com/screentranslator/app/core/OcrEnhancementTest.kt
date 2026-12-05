@@ -82,6 +82,20 @@ class OcrEnhancementTest {
         } finally { source.recycle() }
     }
 
+    @Test fun fixedScriptIsUsedForSupplementaryPassesWithOrWithoutRecognizedText() {
+        val source = Bitmap.createBitmap(200, 320, Bitmap.Config.ARGB_8888)
+        try {
+            source.eraseColor(Color.BLACK)
+            val text = candidate("一段中文", Rect(80, 20, 145, 100), .7f).copy(script = "chinese")
+            for (candidates in listOf(emptyList(), listOf(text))) {
+                assertTrue(OcrEnhancement.plan(source, candidates, "full").any { it.script == "japanese" })
+                for (script in OcrScriptPriority.SCRIPTS) {
+                    assertEquals(setOf(script), OcrEnhancement.plan(source, candidates, "full", script).map { it.script }.toSet())
+                }
+            }
+        } finally { source.recycle() }
+    }
+
     @Test fun weakNewTextNeedsAgreementAndConfidentKnownTextIsNotOverwrittenByNoise() {
         val known=candidate("Known sentence",Rect(0,0,180,30),.96f)
         val noise=candidate("Other sentence",Rect(0,0,180,30),.7f)

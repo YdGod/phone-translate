@@ -161,6 +161,13 @@ class OutlinedTextRegionsTest {
             val bounds = outlinedColumns(image, 60, 55, connected = true)
             fun candidate(text: String) = OcrCandidate(ScreenText(text, bounds, Color.WHITE, Color.BLACK, 14f), "japanese", .99f)
             val plans = OcrEnhancement.discoveryPlan(image, listOf(candidate("I")), "full")
+            for (script in listOf("chinese", "japanese")) {
+                assertEquals(plans.filter { it.script == script },
+                    OcrEnhancement.discoveryPlan(image, listOf(candidate("I")), "full", script))
+            }
+            for (script in listOf("latin", "korean")) {
+                assertTrue(OcrEnhancement.discoveryPlan(image, emptyList(), "full", script).isEmpty())
+            }
             assertTrue(plans.isNotEmpty())
             assertTrue(plans.size <= 6)
             assertEquals(setOf("japanese", "chinese"), plans.map { it.script }.toSet())

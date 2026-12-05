@@ -13,7 +13,8 @@ internal object OcrEnhancement {
                     val discoveryBounds: Rect? = null)
 
     /** Independent local coverage: weak or absent OCR boxes cannot spend this budget elsewhere. */
-    fun discoveryPlan(bitmap: Bitmap, candidates: List<OcrCandidate>, region: String): List<Pass> {
+    fun discoveryPlan(bitmap: Bitmap, candidates: List<OcrCandidate>, region: String, fixedScript: String? = null): List<Pass> {
+        if (fixedScript != null && fixedScript != "chinese" && fixedScript != "japanese") return emptyList()
         val area = FrameAnalysis.region(bitmap.width, bitmap.height, region)
         val known = candidates.filter { it.confidence.isFinite() && it.confidence >= .82f &&
             it.block.text.codePoints().filter(Character::isLetterOrDigit).count() >= 3 }.map { it.block.bounds }
@@ -24,14 +25,14 @@ internal object OcrEnhancement {
                 Pass(proposed.bounds, OcrVariantInput.Mode.GRAYSCALE, 4f, "japanese", proposed.textBounds),
                 Pass(proposed.bounds, OcrVariantInput.Mode.INVERT, 4f, "japanese", proposed.textBounds),
                 Pass(proposed.bounds, OcrVariantInput.Mode.INVERT, 4f, "chinese", proposed.textBounds)
-            )
+            ).filter { fixedScript == null || it.script == fixedScript }
         }
     }
 
-    fun plan(bitmap: Bitmap, candidates: List<OcrCandidate>, region: String): List<Pass> {
+    fun plan(bitmap: Bitmap, candidates: List<OcrCandidate>, region: String, fixedScript: String? = null): List<Pass> {
         val area = FrameAnalysis.region(bitmap.width, bitmap.height, region)
         val selected = OcrSelection.merge(candidates.sortedBy { OcrScriptPriority.SCRIPTS.indexOf(it.script) })
-        val script = primaryScript(selected)
+        val script = fixedScript ?: primaryScript(selected)
         val characteristics = characterize(bitmap, area)
         val uncertain = selected.any { chosen -> candidates.filter { it.block == chosen }.maxOfOrNull { it.confidence }?.let { it < .72f } ?: true }
         val small = selected.any { it.lineHeight < 16f }
@@ -40,7 +41,11 @@ internal object OcrEnhancement {
         val result = mutableListOf(Pass(Rect(area), if (characteristics.dark > .15) OcrVariantInput.Mode.INVERT else OcrVariantInput.Mode.LOCAL_CONTRAST, scale, script))
         // Han-only text can belong to Japanese; do not let already translated UI text
         // prevent a Japanese supplement on an otherwise unfamiliar illustrated page.
-        if (script == "chinese" || selected.isEmpty()) result += Pass(Rect(area), result.first().mode, scale, "japanese")
+        if (fixedScript == null && (script == "chinese" || selected.isEmpty())) {
+            result += Pass(Rect(area), result.first().mode, scale, "japanese")
+        }
+        val localScript = if (fixedScript == null && script == "chinese") "japanese" else script
+        val tileScript = if (fixedScript == null && selected.isEmpty()) "japanese" else localScript
         val targeted = selected.mapNotNull { block ->
             val confidence=candidates.filter { it.block==block }.maxOfOrNull { it.confidence } ?: 0f
             val palette=FrameAnalysis.colors(bitmap,block.bounds,block.geometry)
@@ -53,7 +58,7 @@ internal object OcrEnhancement {
             val crop=Rect(block.bounds).apply { inset(-(glyph*3f).toInt(),-(glyph*1.2f).toInt()); intersect(area) }
             val score=(if(backgroundLuma<150) 2.0 else 0.0)+(1-confidence)+if(block.lineHeight<16) .3 else 0.0
             Pass(crop,if(chromaticInk) OcrVariantInput.Mode.COLOR_CHANNEL else if(backgroundLuma<150) OcrVariantInput.Mode.OUTLINE else OcrVariantInput.Mode.LOCAL_CONTRAST,2f,
-                if(script=="chinese") "japanese" else script) to score
+                localScript) to score
         }.sortedByDescending { it.second }
         fun duplicatesLocal(candidate:Rect):Boolean=result.filter { it.area!=area }.any { existing ->
             val overlap=Rect(existing.area)
@@ -90,7 +95,7 @@ internal object OcrEnhancement {
             if(duplicatesLocal(tile)) continue
             val c = characterize(bitmap, tile)
             result += Pass(tile, if(c.colored>.35 && c.edges<.05) OcrVariantInput.Mode.COLOR_CHANNEL else if (c.dark > .55) OcrVariantInput.Mode.OUTLINE else OcrVariantInput.Mode.LOCAL_CONTRAST, 2f,
-                if (script == "chinese" || selected.isEmpty()) "japanese" else script)
+                tileScript)
         }
         return result.take(3)
     }

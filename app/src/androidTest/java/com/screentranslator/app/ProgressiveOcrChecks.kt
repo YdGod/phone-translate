@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import com.screentranslator.app.core.OcrEngine
 import com.screentranslator.app.core.MangaOcrRecognizer
+import com.screentranslator.app.core.OcrScriptPriority
 import com.screentranslator.app.core.ProgressiveTranslation
 import com.screentranslator.app.core.TranslationMemory
 import kotlinx.coroutines.delay
@@ -34,7 +35,7 @@ object ProgressiveOcrChecks {
                             var earlyResult = false
                             val states = JSONArray()
                             val result = ProgressiveTranslation(TranslationMemory(), SystemClock::elapsedRealtime).run(
-                                recognize = { emit -> engine.recognizeProgressively(bitmap, "full", emit) },
+                                recognize = { emit -> engine.recognizeProgressively(bitmap, "full", onProgress = emit) },
                                 translate = { texts, emit ->
                                     delay(20) // Yield to native OCR; this is not a network benchmark.
                                     val output = texts.map { "测试译文：$it" }
@@ -60,12 +61,31 @@ object ProgressiveOcrChecks {
                                 putString("progress", "$asset round $round: ${result.blocks.size} blocks, early=$earlyResult")
                             })
                         }
+                        val autoOrder = engine.lastScriptOrder
+                        for (script in OcrScriptPriority.SCRIPTS) {
+                            val passes = mutableListOf<String>()
+                            var mangaAttempts = 0
+                            engine.enhancementTrace = { pass, _ -> passes += pass }
+                            engine.mangaTrace = { _, _, _ -> mangaAttempts++ }
+                            val fixed = engine.recognizeProgressively(bitmap, "full", script) {}
+                            check(engine.lastScriptOrder == listOf(script))
+                            check(passes.filter { it.startsWith("base/") } == listOf("base/$script"))
+                            check(passes.all { it.removePrefix("base/").removePrefix("discovery/").substringBefore('/') == script }) {
+                                "$script used unexpected OCR passes: $passes"
+                            }
+                            check(script == "japanese" || mangaAttempts == 0)
+                            if (script == "japanese") check(fixed.isNotEmpty())
+                        }
+                        engine.enhancementTrace = null
+                        engine.mangaTrace = null
+                        check(engine.recognizeProgressively(bitmap, "full") {} == baseline)
+                        check(engine.lastScriptOrder == autoOrder) { "Fixed scripts changed the automatic order" }
                     } finally { engine.close(); bitmap.recycle() }
                 }
                 report.put("cases", cases)
                 File(instrumentation.targetContext.filesDir, "progressive-ocr-report.json").writeText(report.toString(2))
                 status.putString("report", "progressive-ocr-report.json")
-                status.putString("checks", "native OCR final parity, adaptive order, incremental pipeline; translation stub only")
+                status.putString("checks", "native OCR final parity, adaptive order, fixed-script passes, incremental pipeline; translation stub only")
             }
             finish(instrumentation, Activity.RESULT_OK, status)
         } catch (error: Throwable) {

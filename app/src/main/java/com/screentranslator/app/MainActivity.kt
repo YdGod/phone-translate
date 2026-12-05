@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
+import android.text.TextUtils
 import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.ContextThemeWrapper
@@ -55,6 +56,7 @@ class MainActivity : Activity() {
     private lateinit var endpoint: EditText
     private lateinit var secret: EditText
     private lateinit var model: EditText
+    private lateinit var sourceLanguage: Spinner
     private lateinit var language: Spinner
     private lateinit var region: Spinner
     private lateinit var automatic: Switch
@@ -105,6 +107,7 @@ class MainActivity : Activity() {
     private val errorColor get() = appearance.danger
 
     private var languages = LanguageCatalog.targets.map { it.label }
+    private val sourceScripts = LanguageCatalog.sourceScripts.keys.toList()
     private val regions = listOf("full", "center", "bottom")
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -209,8 +212,15 @@ class MainActivity : Activity() {
             addView(stop, weighted(left = 8, weight = .45f))
         }, layout(top = 16))
         val languageCard = card(home)
-        language = spinner(languageCard, "翻译成", languages, languages.indexOf(settings.targetLanguage))
-        languageCard.addView(label("自动识别原文  ·  " + LanguageCatalog.targets.size + " 种目标语言", 12f, secondary))
+        val languageRow = row().apply { gravity = Gravity.TOP }
+        val sourceColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val targetColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        languageRow.addView(sourceColumn, weighted())
+        languageRow.addView(targetColumn, weighted(left = 8))
+        languageCard.addView(languageRow, layout())
+        sourceLanguage = spinner(sourceColumn, "原文语言", LanguageCatalog.sourceScripts.values.toList(),
+            sourceScripts.indexOf(settings.ocrScript))
+        language = spinner(targetColumn, "翻译成", languages, languages.indexOf(settings.targetLanguage))
         languageCard.addView(View(this).apply { setBackgroundColor(borderColor) },
             LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)).apply { topMargin = dp(14); bottomMargin = dp(8) })
         val automaticCard = languageCard
@@ -385,7 +395,7 @@ class MainActivity : Activity() {
 
     private fun showUsageGuide() {
         AlertDialog.Builder(this).setTitle("关于随屏翻")
-            .setMessage("先在「服务」中配置接口和模型，再回到「翻译」选择目标语言并开始。\n\n首次使用需要开启悬浮窗和随屏翻无障碍服务。离开配置页后，右侧小球可随时暂停或结束翻译。\n\n原文自动识别拉丁字母和中日韩文字；其他语言可作为译文目标。字体会自然换行，原字体和复杂背景暂不能完全还原。\n\n截图在本地识别，仅识别文字发送到你配置的翻译接口。银行等受保护页面可能无法翻译。")
+            .setMessage("先在「服务」中配置接口和模型，再回到「翻译」选择译文语言并开始。\n\n首次使用需要开启悬浮窗和随屏翻无障碍服务。离开配置页后，右侧小球可随时暂停或结束翻译。\n\n「原文语言」默认自动检测拉丁字母和中日韩文字。知道原文语言时，可直接选择对应选项，减少识别耗时。字体会自然换行，原字体和复杂背景暂不能完全还原。\n\n截图在本地识别，仅识别文字发送到你配置的翻译接口。银行等受保护页面可能无法翻译。")
             .setPositiveButton("知道了", null).show()
     }
 
@@ -406,7 +416,7 @@ class MainActivity : Activity() {
         apiKey = secret.text.toString().trim(),
         model = model.text.toString().trim(),
         targetLanguage = languages[language.selectedItemPosition.coerceAtLeast(0)],
-        ocrScript = "auto",
+        ocrScript = sourceScripts[sourceLanguage.selectedItemPosition.coerceAtLeast(0)],
         autoTranslate = automatic.isChecked,
         stableDelayMs = (delay.progress + 350).toLong(),
         region = regions[region.selectedItemPosition.coerceAtLeast(0)]
@@ -704,6 +714,7 @@ class MainActivity : Activity() {
                     endpoint.setText(saved.baseUrl)
                     secret.setText(saved.apiKey)
                     model.setText(saved.model)
+                    sourceLanguage.setSelection(sourceScripts.indexOf(saved.ocrScript).coerceAtLeast(0))
                     language.setSelection(languages.indexOf(saved.targetLanguage).coerceAtLeast(0))
                     region.setSelection(regions.indexOf(saved.region).coerceAtLeast(0))
                     automatic.isChecked = saved.autoTranslate
@@ -854,8 +865,9 @@ class MainActivity : Activity() {
                         val textView = this as TextView
                         textView.setTextColor(this@MainActivity.foreground)
                         textView.textSize = 15f
-                        textView.maxLines = 2
                         textView.setSingleLine(false)
+                        textView.maxLines = 2
+                        textView.ellipsize = TextUtils.TruncateAt.END
                         if (appearance.isCorporate) {
                             val arrow = widgetContext.getDrawable(android.R.drawable.arrow_down_float)?.mutate()?.apply {
                                 setTint(secondary)
