@@ -1,5 +1,16 @@
 package com.screentranslator.app.data
 
+import com.screentranslator.app.core.NormalizedCaptureRegion
+
+internal val captureRegionPresets = mapOf(
+    "full" to "整个应用画面",
+    "center" to "画面中部",
+    "bottom" to "画面下部",
+)
+
+internal fun captureRegionLabel(region: String): String = captureRegionPresets[region]
+    ?: if (NormalizedCaptureRegion.decode(region) != null) "自定义区域" else captureRegionPresets.getValue("full")
+
 enum class TranslationMode(val label: String) {
     AI("AI 翻译"), FIREFOX("轻量离线 · Firefox"), HUNYUAN("直译离线 · 混元");
 

@@ -18,6 +18,7 @@ import android.util.TypedValue
 import android.view.View
 import android.view.WindowManager
 import android.view.WindowInsets
+import com.screentranslator.app.core.NormalizedCaptureRegion
 import com.screentranslator.app.core.ScreenText
 import com.screentranslator.app.core.TextAlignment
 import com.screentranslator.app.core.TextGeometry
@@ -38,6 +39,8 @@ class TranslationLayer(context: Context) : View(context) {
     private var sourceWidth = 1
     private var sourceHeight = 1
     private var blackPanelEmbedding = false
+    private var captureRegion: NormalizedCaptureRegion? = null
+    private var captureClip: RectF? = null
     private var prepared: List<TranslatedTextBlock> = emptyList()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     var lastRenderingSummary: RenderingSummary = RenderingSummary()
@@ -46,9 +49,11 @@ class TranslationLayer(context: Context) : View(context) {
         private set
     var onRenderingSummaryChanged: ((RenderingSummary) -> Unit)? = null
 
-    fun show(items: List<ScreenText>, width: Int, height: Int, blackPanel: Boolean = false) {
+    fun show(items: List<ScreenText>, width: Int, height: Int, blackPanel: Boolean = false,
+        region: NormalizedCaptureRegion? = null) {
         blocks = items
         blackPanelEmbedding = blackPanel
+        captureRegion = region
         sourceWidth = width.coerceAtLeast(1)
         sourceHeight = height.coerceAtLeast(1)
         prepare()
@@ -60,6 +65,7 @@ class TranslationLayer(context: Context) : View(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { prepare() }
 
     private fun prepare() {
+        captureClip = null
         if (width == 0 || height == 0) {
             prepared = emptyList()
             updateRenderingStatuses(blocks.map {
@@ -91,6 +97,18 @@ class TranslationLayer(context: Context) : View(context) {
                 screen.height() - safeInsets.bottom - location[1].toFloat()))
             TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics)
         } else null
+        captureRegion?.let { region ->
+            val bounds = region.bounds(sourceWidth, sourceHeight)
+            val clip = RectF(
+                placement.offsetX + bounds.left * placement.scale,
+                placement.offsetY + bounds.top * placement.scale,
+                placement.offsetX + bounds.right * placement.scale,
+                placement.offsetY + bounds.bottom * placement.scale
+            )
+            placement.viewport?.let { if (!clip.intersect(it)) clip.setEmpty() }
+            captureClip = clip
+            placement = placement.copy(viewport = clip)
+        }
         val decisions = blocks.map { TranslatedTextBlock.prepareWithStatus(it, placement, panelFontSize) }
         prepared = decisions.mapNotNull { it.prepared }
         updateRenderingStatuses(decisions.map { it.status })
@@ -108,11 +126,15 @@ class TranslationLayer(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        // An annotation mask can extend into a neighbor's layout. Finish every
-        // source cleanup before drawing any target text, regardless of block order.
-        prepared.forEach { it.drawSourceCleanup(canvas, paint) }
-        prepared.forEach { it.drawPanel(canvas, paint) }
-        prepared.forEach { it.drawInk(canvas) }
+        val checkpoint = canvas.save()
+        try {
+            captureClip?.let { if (!canvas.clipRect(it)) return }
+            // An annotation mask can extend into a neighbor's layout. Finish every
+            // source cleanup before drawing any target text, regardless of block order.
+            prepared.forEach { it.drawSourceCleanup(canvas, paint) }
+            prepared.forEach { it.drawPanel(canvas, paint) }
+            prepared.forEach { it.drawInk(canvas) }
+        } finally { canvas.restoreToCount(checkpoint) }
     }
 }
 

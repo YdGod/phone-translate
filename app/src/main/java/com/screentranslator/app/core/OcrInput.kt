@@ -30,12 +30,12 @@ internal class OcrInput private constructor(
     }
 
     companion object {
-        fun prepare(source: Bitmap): OcrInput {
+        fun prepare(source: Bitmap, captureWidth: Int = source.width, captureHeight: Int = source.height): OcrInput {
             // Full-resolution phone captures keep their original pixels. Small inputs get
             // up to 2x resampling, never an unbounded full-screen enlargement. This helps
             // the detector locate small glyphs; it cannot reconstruct missing image detail.
-            val scale = if (minOf(source.width, source.height) < 720)
-                minOf(2.0, 2048.0 / maxOf(source.width, source.height)).coerceAtLeast(1.0) else 1.0
+            val scale = if (minOf(captureWidth, captureHeight) < 720)
+                minOf(2.0, 2048.0 / maxOf(captureWidth, captureHeight)).coerceAtLeast(1.0) else 1.0
             val image = if (scale > 1.0) Bitmap.createScaledBitmap(source,
                 (source.width * scale).roundToInt(), (source.height * scale).roundToInt(), true) else source
             return OcrInput(image, source)

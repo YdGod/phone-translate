@@ -19,6 +19,14 @@ class SettingsRepository(context: Context) {
         get() = preferences.getBoolean("black_panel_embedding", false)
         set(enabled) { preferences.edit().putBoolean("black_panel_embedding", enabled).apply() }
 
+    var captureRegion: String
+        get() = preferences.getString("region", "full").orEmpty()
+        set(region) { preferences.edit().putString("region", region).apply() }
+
+    fun setAutoTranslate(enabled: Boolean) {
+        preferences.edit().putBoolean("auto_translate", enabled).apply()
+    }
+
     /** A missing/invalidated device key requires the user to enter their API key again. */
     var credentialReadFailed: Boolean = false
         private set
@@ -48,7 +56,7 @@ class SettingsRepository(context: Context) {
                 ?.takeIf { it in LanguageCatalog.sourceScripts } ?: "auto",
             autoTranslate = preferences.getBoolean("auto_translate", true),
             stableDelayMs = preferences.getLong("stable_delay_ms", 650L).coerceIn(350L, 3000L),
-            region = preferences.getString("region", "full").orEmpty(),
+            region = captureRegion,
             translationMode = mode,
         )
     }

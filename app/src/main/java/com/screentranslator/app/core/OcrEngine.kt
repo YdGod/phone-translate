@@ -34,10 +34,7 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
     internal var mangaTrace: ((MangaOcrGate.Proposal, MangaOcrRecognizer.Result?, Boolean) -> Unit)? = null
 
     suspend fun recognize(bitmap: Bitmap, script: String, region: String): List<ScreenText> = mutex.withLock {
-        val input = OcrInput.prepare(bitmap)
-        try {
-            recognizeInput(bitmap, input, if (script in SCRIPTS) listOf(script) else SCRIPTS, region)
-        } finally { input.close() }
+        recognizeRegion(bitmap, if (script in SCRIPTS) listOf(script) else SCRIPTS, region)
     }
 
     /** Each callback replaces the preceding cumulative snapshot; it is not a list of additions.
@@ -46,11 +43,30 @@ class OcrEngine(private val enhanceOcr: Boolean = true, private val mangaOcr: Ma
      */
     suspend fun recognizeProgressively(bitmap: Bitmap, region: String, script: String = "auto",
         onProgress: suspend (List<ScreenText>) -> Unit): List<ScreenText> = mutex.withLock {
-        val input = OcrInput.prepare(bitmap)
-        try {
-            val scripts = if (script in SCRIPTS) listOf(script) else priority.orderedScripts()
-            recognizeInput(bitmap, input, scripts, region, onProgress)
-        } finally { input.close() }
+        recognizeRegion(bitmap, if (script in SCRIPTS) listOf(script) else priority.orderedScripts(), region, onProgress)
+    }
+
+    private suspend fun recognizeRegion(bitmap: Bitmap, scripts: List<String>, region: String,
+        onProgress: (suspend (List<ScreenText>) -> Unit)? = null): List<ScreenText> {
+        val crop = NormalizedCaptureRegion.decode(region)?.bounds(bitmap.width, bitmap.height)
+        val source = crop?.let { Bitmap.createBitmap(bitmap, it.left, it.top, it.width(), it.height()) } ?: bitmap
+        return try {
+            OcrInput.prepare(source, bitmap.width, bitmap.height).use { input ->
+                if (crop == null) {
+                    recognizeInput(source, input, scripts, region, onProgress)
+                } else {
+                    // Keep every OCR and cleanup pass inside the crop. Restore screen offsets
+                    // before returning both progressive results and the final merge.
+                    fun restore(blocks: List<ScreenText>) = if (crop.left == 0 && crop.top == 0) blocks else
+                        blocks.map { it.offsetFromCrop(crop.left, crop.top) }
+                    val progress: (suspend (List<ScreenText>) -> Unit)? =
+                        if (onProgress == null) null else { blocks -> onProgress(restore(blocks)) }
+                    restore(recognizeInput(source, input, scripts, "full", progress))
+                }
+            }
+        } finally {
+            if (source !== bitmap) source.recycle()
+        }
     }
 
     private suspend fun recognizeInput(bitmap: Bitmap, input: OcrInput, scripts: List<String>, region: String,

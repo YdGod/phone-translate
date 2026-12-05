@@ -18,10 +18,14 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import android.util.Log
+import com.screentranslator.app.core.NormalizedCaptureRegion
 import com.screentranslator.app.core.ScreenText
 import com.screentranslator.app.core.RenderingSummary
 import com.screentranslator.app.core.RenderingStatus
 import com.screentranslator.app.data.SettingsRepository
+import com.screentranslator.app.data.captureRegionLabel
 import com.screentranslator.app.ui.AppAppearance
 import com.screentranslator.app.ui.StyleSurfaces
 import kotlin.math.abs
@@ -33,6 +37,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         fun openSettings()
         fun stop()
         fun onPanelChanged(open: Boolean)
+        fun onRegionSelected(region: NormalizedCaptureRegion?) = Unit
         fun onOutsideTouch() = Unit
         fun onRenderingSummary(summary: RenderingSummary) = Unit
     }
@@ -54,18 +59,20 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     private val layer = TranslationLayer(context)
     private val bubble = Bubble(context)
     private var panel: View? = null
+    private var regionSelector: RegionSelectionOverlay? = null
     private var status = "等待画面稳定"
     private var auto = true
     private var original = false
     private var blocks: List<ScreenText> = emptyList()
     private var sourceW = 1
     private var sourceH = 1
+    private var sourceRegion: NormalizedCaptureRegion? = null
     private var attached = false
     private var liveStatus: TextView? = null
     val renderingSummary: RenderingSummary get() = layer.lastRenderingSummary
     init {
         layer.onRenderingSummaryChanged = { summary ->
-            liveStatus?.text = status + summary.statusSuffix
+            liveStatus?.text = panelStatus(summary)
             refreshBubbleLabel()
             callbacks.onRenderingSummary(summary)
         }
@@ -138,7 +145,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
 
     fun setStatus(value: String, autoEnabled: Boolean) {
         status = value; auto = autoEnabled
-        liveStatus?.text = value + renderingSummary.statusSuffix
+        liveStatus?.text = panelStatus(renderingSummary)
         bubble.active = autoEnabled
         refreshBubbleLabel()
     }
@@ -155,10 +162,15 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         bubble.invalidate()
     }
 
-    fun show(items: List<ScreenText>, width: Int, height: Int) {
-        blocks = items; sourceW = width; sourceH = height
-        if (!original) layer.show(items, width, height, settings.blackPanelEmbedding)
+    private fun panelStatus(summary: RenderingSummary) =
+        "$status${summary.statusSuffix}\n翻译范围 · ${captureRegionLabel(settings.captureRegion)}"
+
+    fun show(items: List<ScreenText>, width: Int, height: Int, region: NormalizedCaptureRegion? = null) {
+        blocks = items; sourceW = width; sourceH = height; sourceRegion = region
+        if (!original) renderTranslation()
     }
+
+    private fun renderTranslation() = layer.show(blocks, sourceW, sourceH, settings.blackPanelEmbedding, sourceRegion)
 
     fun clear() { blocks = emptyList(); layer.clear() }
     fun hideTranslation() { layer.clear() }
@@ -166,23 +178,28 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     fun showTranslation() {
         if (!original) return
         original = false
-        layer.show(blocks, sourceW, sourceH, settings.blackPanelEmbedding)
+        renderTranslation()
         refreshBubbleLabel()
     }
 
     private fun showMenu() {
         val content = container()
         addHeader(content, "随屏翻", if (auto) "自动翻译" else "手动模式")
-        liveStatus = label(status + renderingSummary.statusSuffix, 13f).apply {
+        liveStatus = label(panelStatus(renderingSummary), 13f).apply {
             setTextColor(appearance.secondary)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = rounded(appearance.surfaceAlt, appearance.buttonRadius)
         }.also { content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }) }
         addButton(content, "翻译一次", primary = true) { showTranslation(); closePanel(); callbacks.translateOnce() }
+        addButton(content, "框选翻译区域") { showRegionSelector() }
+        if (settings.captureRegion != "full") addButton(content, "恢复全屏") {
+            callbacks.onRegionSelected(null)
+            closePanel()
+        }
         addButton(content, if (auto) "暂停自动翻译" else "开启自动翻译") { closePanel(); callbacks.toggleAuto() }
         addButton(content, if (original) "显示译文" else "查看原文") {
             original = !original
-            if (original) layer.clear() else layer.show(blocks, sourceW, sourceH, settings.blackPanelEmbedding)
+            if (original) layer.clear() else renderTranslation()
             refreshBubbleLabel()
             closePanel()
         }
@@ -190,7 +207,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         addButton(content, if (blackPanel) "切换为原位嵌入" else "切换为黑框嵌入") {
             settings.blackPanelEmbedding = !blackPanel
             closePanel()
-            if (!original) layer.show(blocks, sourceW, sourceH, !blackPanel)
+            if (!original) renderTranslation()
         }
         addButton(content, "查看完整译文") { showTranscript() }
         divider(content)
@@ -306,15 +323,44 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         })
     }
 
-    private fun closePanel() {
+    private fun closePanel(notify: Boolean = true) {
         val existing = panel ?: return
         panel = null
         liveStatus = null
         runCatching { wm.removeView(existing) }
+        if (notify) callbacks.onPanelChanged(false)
+    }
+
+    private fun showRegionSelector() {
+        if (regionSelector != null) return
+        // Keep translation paused while the menu is replaced with the selection window.
+        closePanel(notify = false)
+        val selector = RegionSelectionOverlay(context, wm, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+        regionSelector = selector
+        layer.visibility = View.INVISIBLE
+        bubble.visibility = View.INVISIBLE
+        try {
+            selector.show(NormalizedCaptureRegion.decode(settings.captureRegion), onConfirmed = { selected ->
+                try { callbacks.onRegionSelected(selected) } finally { closeRegionSelector() }
+            }, onCancelled = ::closeRegionSelector)
+        } catch (error: Exception) {
+            closeRegionSelector()
+            Log.w("OverlayController", "Could not open translation region selector", error)
+            Toast.makeText(service, "无法打开翻译选框，请重试。", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun closeRegionSelector() {
+        val selector = regionSelector ?: return
+        regionSelector = null
+        selector.dismiss()
+        layer.visibility = View.VISIBLE
+        bubble.visibility = View.VISIBLE
         callbacks.onPanelChanged(false)
     }
 
     fun onConfigurationChanged() {
+        closeRegionSelector()
         closePanel()
         clear()
         val bounds = wm.maximumWindowMetrics.bounds
@@ -324,6 +370,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     }
 
     fun detach() {
+        closeRegionSelector()
         closePanel()
         if (attached) {
             runCatching { wm.removeView(bubble) }; runCatching { wm.removeView(layer) }

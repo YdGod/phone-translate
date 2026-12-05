@@ -54,3 +54,14 @@ data class ScreenText(
     val writingDirection: WritingDirection = WritingDirection.HORIZONTAL,
     val verifiedMangaText: Boolean = false
 )
+
+internal fun ScreenText.offsetFromCrop(x: Int, y: Int): ScreenText = copy(
+    bounds = Rect(bounds).apply { offset(x, y) },
+    geometry = geometry.copy(centerX = geometry.centerX + x, centerY = geometry.centerY + y),
+    surface = surface?.let { source ->
+        source.copy(
+            layoutBounds = Rect(source.layoutBounds).apply { offset(x, y) },
+            eraseSpans = source.eraseSpans.map { it.copy(y = it.y + y, startX = it.startX + x, endX = it.endX + x) }
+        )
+    }
+)

@@ -17,6 +17,7 @@ import android.provider.Settings
 import android.widget.Toast
 import com.screentranslator.app.capture.AccessibleCaptureSession
 import com.screentranslator.app.core.FrameAnalysis
+import com.screentranslator.app.core.NormalizedCaptureRegion
 import com.screentranslator.app.core.OcrEngine
 import com.screentranslator.app.core.MangaOcrRecognizer
 import com.screentranslator.app.core.StabilityGate
@@ -30,6 +31,7 @@ import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.data.LanguageCatalog
 import com.screentranslator.app.data.OfflineTranslationClient
 import com.screentranslator.app.data.TranslationMode
+import com.screentranslator.app.data.captureRegionLabel
 import com.screentranslator.app.overlay.OverlayController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -39,7 +41,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class TranslationService : Service(), OverlayController.Callbacks {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -106,7 +107,8 @@ class TranslationService : Service(), OverlayController.Callbacks {
                     capture = AccessibleCaptureSession(access, ::onFrame,
                         { invalidatePage(dropFrame = true) },
                         { message -> invalidatePage(dropFrame = true); setStatus(message) },
-                        { failAndStop("随屏翻无障碍服务已断开，请重新开启") })
+                        { failAndStop("随屏翻无障碍服务已断开，请重新开启") },
+                        shouldInvalidateOnTargetScroll = { NormalizedCaptureRegion.decode(config.region) == null })
                     isRunning = true
                     capture!!.start()
                     setStatus("请打开要翻译的应用")
@@ -160,9 +162,10 @@ class TranslationService : Service(), OverlayController.Callbacks {
             val updated = repository.load()
             if (updated != config) {
                 if (updated.translationMode != config.translationMode) offlineClient.close()
+                val regionChanged = updated.region != config.region
                 config = updated
                 cache.clear()
-                invalidatePage()
+                invalidatePage(dropFrame = regionChanged)
                 setStatus(if (config.autoTranslate) "自动翻译已开启" else "手动模式 · 点小球翻译")
             }
         }
@@ -176,6 +179,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
         gate.markSubmitted()
         val generation = gate.generation
         val settings = config
+        val selectedRegion = NormalizedCaptureRegion.decode(settings.region)
         if (settings.requiresApiCredentials && (settings.apiKey.isBlank() || settings.model.isBlank())) {
             setStatus("请在设置中填写 API Key 并选择模型")
             return
@@ -210,7 +214,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                     // Replacements contain only the current OCR selection, so late replies
                     // to retired guesses never cover a corrected paragraph.
                     if (translated != shown) {
-                        overlays.show(translated, snapshot.width, snapshot.height)
+                        overlays.show(translated, snapshot.width, snapshot.height, selectedRegion)
                         shown = translated
                     }
                     val summary = TranslationResultSummary.from(translated)
@@ -283,16 +287,30 @@ class TranslationService : Service(), OverlayController.Callbacks {
     }
 
     override fun toggleAuto() {
-        scope.launch {
-            try {
-                val updated = repository.load().copy(autoTranslate = !config.autoTranslate)
-                withContext(Dispatchers.IO) { repository.save(updated) }
-                config = updated
-                invalidatePage()
-                setStatus(if (config.autoTranslate) "自动翻译已开启" else "自动翻译已暂停 · 可手动翻译")
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { setStatus("设置未能保存，请到主界面重试") }
+        val enabled = !config.autoTranslate
+        repository.setAutoTranslate(enabled)
+        config = config.copy(autoTranslate = enabled)
+        invalidatePage()
+        setStatus(if (enabled) "自动翻译已开启" else "自动翻译已暂停 · 可手动翻译")
+    }
+
+    override fun onRegionSelected(region: NormalizedCaptureRegion?) {
+        if (destroyed) return
+        val mode = region?.encode() ?: "full"
+        repository.captureRegion = mode
+        config = config.copy(region = mode)
+        invalidatePage(dropFrame = true)
+        panelInterruptedRequest = false
+        panelPageChanged = false
+        manualRequested = region != null && !config.autoTranslate
+        manualAfterFrame = cleanFrames
+        val state = when {
+            config.autoTranslate -> "等待画面稳定"
+            manualRequested -> "准备翻译所选区域"
+            else -> "可手动翻译"
         }
+        if (region != null) overlays.showTranslation()
+        setStatus("已切换为${captureRegionLabel(mode)} · $state")
     }
 
     override fun openSettings() {
@@ -303,6 +321,9 @@ class TranslationService : Service(), OverlayController.Callbacks {
 
     override fun onOutsideTouch() {
         if (destroyed || panelOpen || MainActivity.isSettingsVisible) return
+        // Outside touch coordinates may be hidden by Android. Use clean samples of the
+        // selected area to detect changes without interrupting on unrelated gestures.
+        if (NormalizedCaptureRegion.decode(config.region) != null) return
         // Only the initial outside DOWN is delivered; subsequent clean frames decide stability.
         invalidatePage()
         setStatus(if (config.autoTranslate) "画面操作中，停止后自动翻译" else "手动模式 · 点小球翻译")
@@ -342,7 +363,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
     }
 
     private fun updateDiagnostics() {
-        val regionName = when (config.region) { "center" -> "画面中部"; "bottom" -> "画面下部"; else -> "整个应用画面" }
+        val regionName = captureRegionLabel(config.region)
         val frameSize = lastBitmap?.takeUnless { it.isRecycled }?.let { "${it.width}×${it.height}" } ?: "暂无"
         diagnosticSummary = "接收画面 $receivedFrames · 有效采样 $cleanFrames · 最近识别 $recognizedBlocks 区域 · 译文有变化 $translatedBlocks 区域 · 原样保留 $unchangedBlocks 区域\n" +
             "原文语言 ${LanguageCatalog.sourceScripts.getValue(config.ocrScript)} · 识别范围 $regionName · 最近截图 $frameSize\n" +

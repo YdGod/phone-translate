@@ -27,11 +27,14 @@ class AccessibleCaptureSession internal constructor(
     private val onSourceChanged: () -> Unit,
     private val onUnavailable: (String) -> Unit,
     private val onDisconnected: () -> Unit,
-    private val handler: Handler = Handler(Looper.getMainLooper())
+    private val handler: Handler = Handler(Looper.getMainLooper()),
+    private val shouldInvalidateOnTargetScroll: () -> Boolean = { true }
 ) {
     constructor(service: ScreenAccessService, onFrame: (Bitmap) -> Unit, onSourceChanged: () -> Unit,
-                onUnavailable: (String) -> Unit, onDisconnected: () -> Unit) :
-        this(AccessibilityWindowSource(service), onFrame, onSourceChanged, onUnavailable, onDisconnected)
+                onUnavailable: (String) -> Unit, onDisconnected: () -> Unit,
+                shouldInvalidateOnTargetScroll: () -> Boolean = { true }) :
+        this(AccessibilityWindowSource(service), onFrame, onSourceChanged, onUnavailable, onDisconnected,
+            shouldInvalidateOnTargetScroll = shouldInvalidateOnTargetScroll)
 
     private var started = false
     private var closed = false
@@ -47,8 +50,10 @@ class AccessibleCaptureSession internal constructor(
         override fun onWindowEvent(windowId: Int, eventType: Int) {
             if (closed) return
             if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED && windowId == target?.id) {
-                generation++
-                onSourceChanged()
+                if (shouldInvalidateOnTargetScroll()) {
+                    generation++
+                    onSourceChanged()
+                }
             } else if (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
                 eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 // Our own overlay/menu also emits these events. Only actual source changes matter.

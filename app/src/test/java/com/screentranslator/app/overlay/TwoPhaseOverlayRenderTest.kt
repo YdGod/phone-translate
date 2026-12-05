@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.view.WindowManager
 import com.screentranslator.app.core.EraseSpan
+import com.screentranslator.app.core.NormalizedCaptureRegion
 import com.screentranslator.app.core.ScreenText
 import com.screentranslator.app.core.TextSurface
 import org.junit.Assert.*
@@ -61,6 +62,23 @@ class TwoPhaseOverlayRenderTest {
         } finally { combined.recycle(); separate.recycle() }
     }
 
+    @Test fun customRegionClipsSourceCleanupAtItsBoundary() {
+        val region = NormalizedCaptureRegion(.25f, .25f, .75f, .75f)
+        val display = RuntimeEnvironment.getApplication().getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        val clip = region.bounds(display.width(), display.height())
+        val bounds = Rect(clip.left + 16, clip.top + 10, clip.right - 16, clip.top + 66)
+        val maskY = bounds.bottom + 10
+        val block = source("Source", "甲乙", bounds, listOf(EraseSpan(maskY, clip.left - 5, clip.left + 5, Color.RED)))
+        val full = render(listOf(block))
+        val limited = render(listOf(block), region)
+        try {
+            assertEquals(Color.RED, full.getPixel(clip.left - 2, maskY))
+            assertEquals(Color.WHITE, limited.getPixel(clip.left - 2, maskY))
+            assertEquals(Color.RED, limited.getPixel(clip.left + 2, maskY))
+            assertTrue(darkPixels(limited, bounds) > 100)
+        } finally { full.recycle(); limited.recycle() }
+    }
+
     @Test fun transparentBackgroundDiagnosticsSkipEveryCleanupPhaseButKeepGlyphs() {
         val bounds = Rect(25, 30, 180, 95)
         val block = requireNotNull(TranslatedTextBlock.prepare(source("Source", "甲乙", bounds,
@@ -85,13 +103,13 @@ class TwoPhaseOverlayRenderTest {
         ScreenText(text, bounds, Color.BLACK, Color.WHITE, 24f, translated,
             targetLanguageTag = "zh-CN", surface = TextSurface(bounds, spans))
 
-    private fun render(blocks: List<ScreenText>): Bitmap {
+    private fun render(blocks: List<ScreenText>, region: NormalizedCaptureRegion? = null): Bitmap {
         val context = RuntimeEnvironment.getApplication()
         val display = context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
         assertTrue(display.width() >= 240 && display.height() >= 240)
         val layer = TranslationLayer(context)
         layer.layout(0, 0, display.width(), display.height())
-        layer.show(blocks, display.width(), display.height())
+        layer.show(blocks, display.width(), display.height(), region = region)
         assertEquals(blocks.size, layer.lastRenderingSummary.displayed)
         return Bitmap.createBitmap(display.width(), display.height(), Bitmap.Config.ARGB_8888).also {
             it.eraseColor(Color.WHITE)

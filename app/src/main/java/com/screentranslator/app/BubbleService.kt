@@ -32,6 +32,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.screentranslator.app.core.NormalizedCaptureRegion
+import com.screentranslator.app.data.SettingsRepository
+import com.screentranslator.app.data.captureRegionLabel
+import com.screentranslator.app.overlay.RegionSelectionOverlay
 import com.screentranslator.app.ui.AppAppearance
 import com.screentranslator.app.ui.StyleSurfaces
 import kotlin.math.abs
@@ -44,6 +48,8 @@ class BubbleService : Service() {
     private var bubble: BubbleView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var menu: View? = null
+    private var regionSelector: RegionSelectionOverlay? = null
+    private val settings by lazy { SettingsRepository(this) }
     private var destroyed = false
     private val appearance = AppAppearance
 
@@ -181,6 +187,7 @@ class BubbleService : Service() {
             val context = uiContext ?: return
             val manager = windowManager ?: return
             val theme = appearance
+            val region = settings.captureRegion
             val content = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(20), dp(20), dp(20), dp(14))
@@ -201,7 +208,7 @@ class BubbleService : Service() {
             })
             content.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
             content.addView(TextView(context).apply {
-                text = "尚未开始翻译。点击开启，或先配置翻译服务。"
+                text = "尚未开始翻译\n翻译范围 · ${captureRegionLabel(region)}"
                 textSize = 13f
                 setTextColor(theme.secondary)
                 setLineSpacing(dp(3).toFloat(), 1f)
@@ -209,6 +216,12 @@ class BubbleService : Service() {
                 background = rounded(theme.surfaceAlt, theme.buttonRadius)
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
             addButton(content, "开启翻译", primary = true) { openMain(requestCapture = true) }
+            addButton(content, "框选翻译区域") { showRegionSelector() }
+            if (region != "full") addButton(content, "恢复全屏") {
+                settings.captureRegion = "full"
+                closeMenu()
+                showMenu()
+            }
             addButton(content, "打开设置") { openMain(requestCapture = false) }
             content.addView(View(context).apply { setBackgroundColor(theme.border) },
                 LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)).apply { topMargin = dp(14); bottomMargin = dp(5) })
@@ -265,6 +278,34 @@ class BubbleService : Service() {
             elevation = 0f
             setOnClickListener { onClick() }
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(if (quiet) 2 else 7) })
+    }
+
+    private fun showRegionSelector() {
+        val context = uiContext ?: return
+        val manager = windowManager ?: return
+        if (regionSelector != null) return
+        closeMenu()
+        val selector = RegionSelectionOverlay(context, manager, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        regionSelector = selector
+        bubble?.visibility = View.INVISIBLE
+        try {
+            selector.show(NormalizedCaptureRegion.decode(settings.captureRegion), onConfirmed = { selected ->
+                closeRegionSelector()
+                settings.captureRegion = selected.encode()
+                openMain(requestCapture = true)
+            }, onCancelled = ::closeRegionSelector)
+        } catch (error: Exception) {
+            closeRegionSelector()
+            Log.w(TAG, "Could not open translation region selector", error)
+            toast(this, "无法打开翻译选框，请重试。")
+        }
+    }
+
+    private fun closeRegionSelector() {
+        val selector = regionSelector ?: return
+        regionSelector = null
+        selector.dismiss()
+        bubble?.visibility = View.VISIBLE
     }
 
     private fun openMain(requestCapture: Boolean) {
@@ -340,6 +381,7 @@ class BubbleService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        closeRegionSelector()
         closeMenu()
         updateBubble {
             val bounds = usableBounds()
@@ -352,6 +394,7 @@ class BubbleService : Service() {
         destroyed = true
         isRunning = false
         handler.removeCallbacksAndMessages(null)
+        closeRegionSelector()
         closeMenu()
         bubble?.let { view -> runCatching { windowManager?.removeView(view) } }
         bubble = null

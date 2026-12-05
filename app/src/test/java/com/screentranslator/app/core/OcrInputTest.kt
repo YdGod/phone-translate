@@ -47,4 +47,12 @@ class OcrInputTest {
         input.close()
         source.recycle()
     }
+
+    @Test fun aNarrowCropOfAHighResolutionFrameKeepsItsPixels() {
+        val crop = Bitmap.createBitmap(500, 600, Bitmap.Config.ARGB_8888)
+        try {
+            OcrInput.prepare(crop, 1080, 2048).use { input -> assertSame(crop, input.bitmap) }
+            assertFalse(crop.isRecycled)
+        } finally { crop.recycle() }
+    }
 }

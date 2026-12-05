@@ -3,6 +3,7 @@ package com.screentranslator.app
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -39,6 +40,9 @@ import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.data.LanguageCatalog
 import com.screentranslator.app.data.HunyuanModel
 import com.screentranslator.app.data.TranslationMode
+import com.screentranslator.app.core.NormalizedCaptureRegion
+import com.screentranslator.app.data.captureRegionLabel
+import com.screentranslator.app.data.captureRegionPresets
 import com.screentranslator.app.ui.AppAppearance
 import com.screentranslator.app.ui.StyleSurfaces
 import kotlinx.coroutines.CancellationException
@@ -118,7 +122,7 @@ class MainActivity : Activity() {
 
     private var languages = LanguageCatalog.targets.map { it.label }
     private val sourceScripts = LanguageCatalog.sourceScripts.keys.toList()
-    private val regions = listOf("full", "center", "bottom")
+    private var regions = captureRegionPresets.keys.toList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -149,8 +153,7 @@ class MainActivity : Activity() {
         window.decorView.post {
             if (isFinishing || isDestroyed) return@post
             if (intent.action == ACTION_REQUEST_CAPTURE) {
-                intent.action = null
-                beginStart()
+                handleCaptureRequest(intent)
             } else if (!flow.getBoolean("onboarding_seen", false)) {
                 flow.edit().putBoolean("onboarding_seen", true).apply()
                 requestFloatingPermissions()
@@ -325,7 +328,8 @@ class MainActivity : Activity() {
         }
         reading.addView(blackPanel, layout())
         reading.addView(label("用半透明黑底和白字显示译文。", 12f, secondary), layout(bottom = 14))
-        region = spinner(reading, "翻译范围", listOf("整个应用画面", "画面中部", "画面下部"), regions.indexOf(settings.region))
+        regions = regionOptions(settings.region)
+        region = spinner(reading, "翻译范围", regions.map(::captureRegionLabel), regions.indexOf(settings.region))
         delayLabel = label("", 13f, secondary)
         reading.addView(delayLabel, layout(top = 3))
         delay = SeekBar(this).apply {
@@ -396,7 +400,7 @@ class MainActivity : Activity() {
 
     private fun showUsageGuide() {
         AlertDialog.Builder(this).setTitle("关于随屏翻")
-            .setMessage("在「翻译」选择模式和目标语言。Firefox 已内置日语和英语译中文。混元可在「服务」从魔搭下载或导入本地模型。AI 翻译在「服务」配置接口和模型。\n\n「原文语言」默认自动检测拉丁字母和中日韩文字。知道原文语言时，可直接选择对应选项，减少识别耗时。\n\n首次使用需要开启悬浮窗和随屏翻无障碍服务。离开配置页后，右侧小球可随时暂停或结束翻译。\n\n截图在本地识别。AI 模式把识别文字发给所选接口，两个离线模式都在本机翻译。银行等受保护页面可能无法翻译。")
+            .setMessage("在「翻译」选择模式和目标语言。Firefox 已内置日语和英语译中文。混元可在「服务」从魔搭下载或导入本地模型。AI 翻译在「服务」配置接口和模型。\n\n「原文语言」默认自动检测拉丁字母和中日韩文字。知道原文语言时，可直接选择对应选项，减少识别耗时。\n\n首次使用需要开启悬浮窗和随屏翻无障碍服务。默认翻译整个应用画面。点右侧小球的「框选翻译区域」，可以移动或缩放选框，也可以在菜单中恢复全屏。\n\n截图在本地识别。AI 模式把识别文字发给所选接口，两个离线模式都在本机翻译。银行等受保护页面可能无法翻译。")
             .setPositiveButton("知道了", null).show()
     }
 
@@ -632,6 +636,12 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun handleCaptureRequest(request: Intent) {
+        request.action = null
+        selectCaptureRegion(repository.captureRegion)
+        beginStart()
+    }
+
     private fun requestFloatingPermissions() {
         captureAfterPermissions = false
         requestOverlayPermission()
@@ -798,9 +808,15 @@ class MainActivity : Activity() {
         leavingForSystemUi = false
         BubbleService.hide(this)
         blackPanel.isChecked = repository.blackPanelEmbedding
-        // A floating-menu auto toggle may update preferences while this Activity is behind
-        // the target app. Refresh pristine controls, but preserve an unsaved settings draft.
-        if (collectSettings() == loadedSettings) {
+        // Sync floating-menu range changes independently of drafts in unrelated settings.
+        val draft = collectSettings()
+        val pristine = draft == loadedSettings
+        val savedRegion = repository.captureRegion
+        if (draft.region == loadedSettings.region && draft.region != savedRegion) {
+            selectCaptureRegion(savedRegion)
+            loadedSettings = loadedSettings.copy(region = savedRegion)
+        }
+        if (pristine) {
             runCatching { repository.load() }.getOrNull()?.let { saved ->
                 if (saved != loadedSettings) {
                     endpoint.setText(saved.baseUrl)
@@ -809,7 +825,7 @@ class MainActivity : Activity() {
                     sourceLanguage.setSelection(sourceScripts.indexOf(saved.ocrScript).coerceAtLeast(0))
                     language.setSelection(languages.indexOf(saved.targetLanguage).coerceAtLeast(0))
                     translationMode.setSelection(saved.translationMode.ordinal)
-                    region.setSelection(regions.indexOf(saved.region).coerceAtLeast(0))
+                    selectCaptureRegion(saved.region)
                     automatic.isChecked = saved.autoTranslate
                     delay.progress = (saved.stableDelayMs.toInt() - 350).coerceIn(0, 1150)
                     loadedSettings = saved
@@ -841,8 +857,7 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == ACTION_REQUEST_CAPTURE) {
-            intent.action = null
-            window.decorView.post { if (!isFinishing && !isDestroyed) beginStart() }
+            window.decorView.post { if (!isFinishing && !isDestroyed) handleCaptureRequest(intent) }
         }
     }
 
@@ -941,38 +956,26 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun regionOptions(currentRegion: String): List<String> = captureRegionPresets.keys.toList().let { presets ->
+        if (NormalizedCaptureRegion.decode(currentRegion) != null) presets + currentRegion else presets
+    }
+
+    private fun selectCaptureRegion(currentRegion: String) {
+        val choices = regionOptions(currentRegion)
+        if (choices != regions) {
+            regions = choices
+            region.adapter = spinnerAdapter(region.context, regions.map(::captureRegionLabel))
+        }
+        region.setSelection(regions.indexOf(currentRegion).coerceAtLeast(0))
+    }
+
     private fun spinner(parent: LinearLayout, title: String, values: List<String>, selected: Int): Spinner {
         val caption = label(title, 13f, foreground, true)
         parent.addView(caption, layout(bottom = 6))
         return Spinner(this, Spinner.MODE_DROPDOWN).apply {
             id = View.generateViewId()
             caption.labelFor = id
-            adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, values) {
-                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
-                    super.getView(position, convertView, parent).apply {
-                        val textView = this as TextView
-                        textView.setTextColor(this@MainActivity.foreground)
-                        textView.textSize = 15f
-                        textView.setSingleLine(false)
-                        textView.maxLines = 2
-                        textView.ellipsize = TextUtils.TruncateAt.END
-                        val arrow = this@MainActivity.getDrawable(R.drawable.ic_expand_more)?.mutate()?.apply {
-                            setTint(secondary)
-                            setBounds(0, 0, dp(14), dp(14))
-                        }
-                        textView.setCompoundDrawablesRelative(null, null, arrow, null)
-                        textView.compoundDrawablePadding = dp(8)
-                    }
-                override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
-                    super.getDropDownView(position, convertView, parent).apply {
-                        val textView = this as TextView
-                        textView.setTextColor(this@MainActivity.foreground)
-                        setBackgroundColor(appearance.surface)
-                        textView.textSize = 15f
-                        setPadding(dp(18), dp(13), dp(18), dp(13))
-                        textView.minHeight = dp(48)
-                    }
-            }.also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            adapter = spinnerAdapter(context, values)
             setSelection(selected.coerceAtLeast(0))
             background = rounded(appearance.surfaceAlt, appearance.buttonRadius)
             setPopupBackgroundDrawable(rounded(appearance.surface, appearance.radius))
@@ -981,6 +984,35 @@ class MainActivity : Activity() {
             parent.addView(this, layout(bottom = 12))
         }
     }
+
+    private fun spinnerAdapter(widgetContext: Context, values: List<String>): ArrayAdapter<String> =
+        object : ArrayAdapter<String>(widgetContext, android.R.layout.simple_spinner_item, values) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                super.getView(position, convertView, parent).apply {
+                    val textView = this as TextView
+                    textView.setTextColor(this@MainActivity.foreground)
+                    textView.textSize = 15f
+                    textView.setSingleLine(false)
+                    textView.maxLines = 2
+                    textView.ellipsize = TextUtils.TruncateAt.END
+                    val arrow = widgetContext.getDrawable(R.drawable.ic_expand_more)?.mutate()?.apply {
+                        setTint(secondary)
+                        setBounds(0, 0, dp(14), dp(14))
+                    }
+                    textView.setCompoundDrawablesRelative(null, null, arrow, null)
+                    textView.compoundDrawablePadding = dp(8)
+                }
+
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+                super.getDropDownView(position, convertView, parent).apply {
+                    val textView = this as TextView
+                    textView.setTextColor(this@MainActivity.foreground)
+                    setBackgroundColor(appearance.surface)
+                    textView.textSize = 15f
+                    setPadding(dp(18), dp(13), dp(18), dp(13))
+                    textView.minHeight = dp(48)
+                }
+        }.also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
 
     private fun button(value: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
         text = value

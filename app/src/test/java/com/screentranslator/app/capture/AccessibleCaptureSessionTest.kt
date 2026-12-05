@@ -30,10 +30,12 @@ class AccessibleCaptureSessionTest {
     private val errors = mutableListOf<String>()
     private var changes = 0
     private var disconnected = false
+    private var invalidateOnScroll = true
 
     @Before fun setUp() {
         source = FakeSource()
-        session = AccessibleCaptureSession(source, { frames += it }, { changes++ }, { errors += it }, { disconnected = true })
+        session = AccessibleCaptureSession(source, { frames += it }, { changes++ }, { errors += it }, { disconnected = true },
+            shouldInvalidateOnTargetScroll = { invalidateOnScroll })
         session.start()
         shadowOf(Looper.getMainLooper()).idle()
     }
@@ -72,6 +74,15 @@ class AccessibleCaptureSessionTest {
         advance(500)
         assertEquals(listOf(1, 2), source.requests)
         source.succeed(1)
+        assertEquals(1, frames.size)
+    }
+
+    @Test fun scrollCanLeaveTheScreenshotAvailableForRegionSampling() {
+        invalidateOnScroll = false
+        val before = changes
+        source.listener!!.onWindowEvent(1, AccessibilityEvent.TYPE_VIEW_SCROLLED)
+        source.succeed(0)
+        assertEquals(before, changes)
         assertEquals(1, frames.size)
     }
 

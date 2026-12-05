@@ -11,7 +11,7 @@ object FrameAnalysis {
     fun region(width: Int, height: Int, mode: String): Rect = when (mode) {
         "center" -> Rect(0, height / 5, width, height * 4 / 5)
         "bottom" -> Rect(0, height / 2, width, height * 97 / 100)
-        else -> Rect(0, 0, width, height)
+        else -> NormalizedCaptureRegion.decode(mode)?.bounds(width, height) ?: Rect(0, 0, width, height)
     }
 
     fun sample(bitmap: Bitmap, mode: String): IntArray {
