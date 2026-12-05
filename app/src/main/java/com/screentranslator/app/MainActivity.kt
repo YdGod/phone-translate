@@ -5,9 +5,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.InsetDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -15,7 +15,6 @@ import android.text.InputType
 import android.text.TextUtils
 import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
-import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -24,6 +23,7 @@ import android.widget.ArrayAdapter
 import android.widget.AdapterView
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -40,7 +40,6 @@ import com.screentranslator.app.data.LanguageCatalog
 import com.screentranslator.app.data.HunyuanModel
 import com.screentranslator.app.data.TranslationMode
 import com.screentranslator.app.ui.AppAppearance
-import com.screentranslator.app.ui.AppearanceTheme
 import com.screentranslator.app.ui.StyleSurfaces
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -86,11 +85,10 @@ class MainActivity : Activity() {
     private lateinit var testButton: Button
     private lateinit var saveButton: Button
     private lateinit var networkProgress: ProgressBar
-    private lateinit var appearanceButton: Button
     private val pages = mutableListOf<ScrollView>()
     private val pageButtons = mutableListOf<Button>()
     private var selectedPage = 0
-    private var appearance: AppearanceTheme = AppAppearance.all.first()
+    private val appearance = AppAppearance
 
     private var awaitingOverlay = false
     private var capturePending = false
@@ -114,7 +112,6 @@ class MainActivity : Activity() {
     private val foreground get() = appearance.foreground
     private val secondary get() = appearance.secondary
     private val accent get() = appearance.accent
-    private val accentText get() = appearance.accentText
     private val pageColor get() = appearance.page
     private val borderColor get() = appearance.border
     private val errorColor get() = appearance.danger
@@ -124,8 +121,6 @@ class MainActivity : Activity() {
     private val regions = listOf("full", "center", "bottom")
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        appearance = AppAppearance.load(this)
-        setTheme(appearanceStyle())
         super.onCreate(savedInstanceState)
         repository = SettingsRepository(this)
         val retained = lastNonConfigurationInstance as? Draft
@@ -164,9 +159,10 @@ class MainActivity : Activity() {
     }
 
     private fun buildUi(settings: AppSettings) {
-        pages.clear()
-        pageButtons.clear()
-        val shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = StyleSurfaces.page(this@MainActivity, appearance) }
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pageColor)
+        }
         setContentView(shell)
         shell.setOnApplyWindowInsetsListener { view, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -175,18 +171,13 @@ class MainActivity : Activity() {
             insets
         }
         shell.requestApplyInsets()
-        val masthead = row().apply { setPadding(dp(22), dp(12), dp(22), dp(10)) }
-        val brand = label("随屏翻", 24f, foreground, true)
-        masthead.addView(brand, weighted())
-        appearanceButton = button("外观 · " + appearance.name) { showAppearancePicker() }.apply {
-            textSize = 12f; setPadding(dp(13), dp(7), dp(13), dp(7)); minHeight = dp(44)
-            contentDescription = "切换界面外观，当前" + appearance.name
-        }
-        masthead.addView(appearanceButton, LinearLayout.LayoutParams(-2, -2))
-        shell.addView(masthead, layout())
+        shell.addView(label("随屏翻", 27f, foreground, true).apply {
+            setPadding(dp(22), dp(9), dp(22), dp(8))
+            isAccessibilityHeading = true
+        }, layout())
         val navigation = row().apply {
-            setPadding(dp(5), dp(5), dp(5), dp(5))
-            background = if (appearance.isNeo || appearance.isVapor) null else rounded(appearance.surfaceAlt, appearance.buttonRadius.toFloat())
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = rounded(appearance.surface, 12)
         }
         listOf("翻译", "服务", "更多").forEachIndexed { index, name ->
             val item = button(name) { showPage(index) }.apply {
@@ -195,35 +186,51 @@ class MainActivity : Activity() {
             pageButtons += item
             navigation.addView(item, weighted(left = if (index == 0) 0 else 4))
         }
-        shell.addView(navigation, layout(bottom = 8).apply { leftMargin = dp(22); rightMargin = dp(22) })
+        shell.addView(navigation, layout(bottom = 6).apply { leftMargin = dp(22); rightMargin = dp(22) })
         val pageHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         shell.addView(pageHost, LinearLayout.LayoutParams(-1, 0, 1f))
         fun page(): LinearLayout {
             val scroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false }
-            val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(12), dp(22), dp(26)) }
+            val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(10), dp(22), dp(26)) }
             scroll.addView(body, ViewGroup.LayoutParams(-1, -2))
             pages += scroll
             pageHost.addView(scroll, LinearLayout.LayoutParams(-1, -1))
             return body
         }
         val home = page()
-        val sessionCard = card(home)
-        val sessionHeader = row()
-        sessionHeader.addView(label("屏幕翻译", 20f, foreground, true), weighted())
-        sessionBadge = label("未开启", 12f, accentText, true).apply {
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = rounded(appearance.surfaceAlt, 8f)
+        val sessionCard = card(home, inset = 12)
+        val sessionHeader = row().apply {
+            setPaddingRelative(dp(12), dp(5), dp(4), dp(5))
+            background = rounded(appearance.accentSurface, 10, appearance.accentBorder)
         }
-        sessionHeader.addView(sessionBadge, LinearLayout.LayoutParams(-2, -2))
-        sessionCard.addView(sessionHeader, layout())
+        val sessionCopy = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        sessionCopy.addView(label("屏幕翻译", 20f, foreground, true).apply {
+            isAccessibilityHeading = true
+        }, layout())
+        sessionBadge = label("未开启", 12f, accent, true).apply {
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = rounded(appearance.surface, 6, appearance.accentBorder)
+        }
+        sessionCopy.addView(sessionBadge, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(5) })
         sessionStatus = label("尚未开启", 13f, secondary)
-        sessionCard.addView(sessionStatus, layout(top = 8))
+        sessionCopy.addView(sessionStatus, layout(top = 6))
+        sessionHeader.addView(sessionCopy, weighted())
+        sessionHeader.addView(ImageView(this).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            scaleType = ImageView.ScaleType.FIT_XY
+            // The adaptive icon's foreground includes a transparent safe area for launcher masks.
+            setImageDrawable(InsetDrawable(getDrawable(R.drawable.ic_launcher_cat_foreground), -.30f))
+        }, LinearLayout.LayoutParams(dp(88), dp(88)))
+        sessionCard.addView(sessionHeader, layout())
         start = button("开始屏幕翻译", primary = true) { beginStart() }.apply { textSize = 16f; minHeight = dp(52) }
         stop = button("停止") { stopTranslation() }
         sessionCard.addView(row().apply {
             addView(start, weighted())
             addView(stop, weighted(left = 8, weight = .45f))
-        }, layout(top = 16))
+        }, layout(top = 10))
         val languageCard = card(home)
         val languageRow = row().apply { gravity = Gravity.TOP }
         val sourceColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -248,8 +255,8 @@ class MainActivity : Activity() {
         aiCard = connection
         val serviceHeading = row()
         serviceHeading.addView(label("DeepSeek", 20f, foreground, true), weighted())
-        serviceHeading.addView(label("兼容 API", 11f, accentText, true).apply {
-            setPadding(dp(9), dp(5), dp(9), dp(5)); background = rounded(appearance.surfaceAlt, 8f)
+        serviceHeading.addView(label("兼容 API", 11f, accent, true).apply {
+            setPadding(dp(9), dp(5), dp(9), dp(5)); background = rounded(appearance.accentSurface, 8, appearance.accentBorder)
         }, LinearLayout.LayoutParams(-2, -2))
         connection.addView(serviceHeading, layout(bottom = 20))
         endpoint = input(connection, "API 地址", "https://api.deepseek.com", settings.baseUrl).apply {
@@ -260,7 +267,7 @@ class MainActivity : Activity() {
             transformationMethod = PasswordTransformationMethod.getInstance()
             isSaveEnabled = false; importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         }
-        val reveal = label("显示密钥", 12f, accentText, true).apply {
+        val reveal = label("显示密钥", 12f, accent, true).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL; minHeight = dp(44); isFocusable = true
             contentDescription = "显示或隐藏 API Key"
             setOnClickListener {
@@ -277,7 +284,7 @@ class MainActivity : Activity() {
         connection.addView(row().apply { addView(modelButton, weighted()); addView(testButton, weighted(left = 8)) }, layout(top = 2))
         networkProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             isIndeterminate = true; visibility = View.GONE
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(accentText)
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(accent)
         }
         connection.addView(networkProgress, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(12) })
         connectionStatus = label("可自动读取模型；接口不支持时，也可手动填写。", 12f, secondary)
@@ -323,8 +330,8 @@ class MainActivity : Activity() {
         reading.addView(delayLabel, layout(top = 3))
         delay = SeekBar(this).apply {
             max = 1150; progress = (settings.stableDelayMs.toInt() - 350).coerceIn(0, 1150)
-            progressTintList = android.content.res.ColorStateList.valueOf(accentText)
-            thumbTintList = android.content.res.ColorStateList.valueOf(accentText)
+            progressTintList = android.content.res.ColorStateList.valueOf(accent)
+            thumbTintList = android.content.res.ColorStateList.valueOf(accent)
             contentDescription = "画面稳定等待时间，350 到 1500 毫秒"
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) = updateDelayLabel()
@@ -373,56 +380,16 @@ class MainActivity : Activity() {
         pageButtons.forEachIndexed { i, view ->
             val selected = i == selectedPage
             view.isSelected = selected
-            view.setTextColor(if (selected) appearance.onAccent else secondary)
-            view.background = StyleSurfaces.surface(this, appearance,
-                if (selected) accent else appearance.surfaceAlt,
-                if (appearance.isNeo) 0 else if (appearance.isVapor) 4 else (appearance.buttonRadius - 4).coerceAtLeast(8),
-                if (appearance.isNeo || appearance.isVapor) borderColor else null,
-                shadow = appearance.isNeo && selected)
+            view.setTextColor(if (selected) accent else secondary)
+            view.background = StyleSurfaces.control(this,
+                fill = if (selected) appearance.accentSurface else appearance.surface,
+                border = if (selected) appearance.accentBorder else null)
         }
-    }
-
-    private fun showAppearancePicker() {
-        if (busy) return
-        AlertDialog.Builder(this).setTitle("选择界面外观")
-            .setSingleChoiceItems(AppAppearance.all.map { it.name + "  ·  " + it.subtitle }.toTypedArray(),
-                AppAppearance.all.indexOfFirst { it.id == appearance.id }) { dialog, index ->
-                dialog.dismiss(); applyAppearance(AppAppearance.all[index].id)
-            }.setNegativeButton("取消", null).show()
-    }
-
-    private fun applyAppearance(id: String) {
-        if (busy) return
-        val next = AppAppearance.resolve(id)
-        if (next.id == appearance.id) return
-        val draft = collectSettings()
-        val message = connectionStatus.text.toString()
-        val wasError = connectionStatus.currentTextColor == errorColor
-        sessionStatus.removeCallbacks(sessionRefresh)
-        AppAppearance.save(this, next.id)
-        appearance = next
-        passwordVisible = false
-        setTheme(appearanceStyle())
-        buildUi(draft)
-        updateSystemBars()
-        connectionStatus.text = message
-        connectionStatus.setTextColor(if (wasError) errorColor else secondary)
-        if (isSettingsVisible) sessionStatus.postDelayed(sessionRefresh, 1200)
-    }
-
-    private fun appearanceStyle() = when (appearance.id) {
-        "corporate_clean" -> R.style.AppThemeCorporate
-        "neo_brutalist" -> R.style.AppThemeNeo
-        "vaporwave" -> R.style.AppThemeVapor
-        "ghibli" -> R.style.AppThemeGhibli
-        "midnight" -> R.style.AppThemeDark
-        "paper" -> R.style.AppThemePaper
-        else -> R.style.AppTheme
     }
 
     private fun updateSystemBars() {
         val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-        window.insetsController?.setSystemBarsAppearance(if (appearance.isDark) 0 else mask, mask)
+        window.insetsController?.setSystemBarsAppearance(mask, mask)
         @Suppress("DEPRECATION")
         window.navigationBarColor = pageColor
     }
@@ -441,8 +408,8 @@ class MainActivity : Activity() {
         text = title; textSize = 15f; setTextColor(this@MainActivity.foreground)
         minHeight = dp(48); setPadding(0, dp(5), dp(2), dp(5)); isChecked = checked
         val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-        thumbTintList = android.content.res.ColorStateList(states, intArrayOf(accentText, secondary))
-        trackTintList = android.content.res.ColorStateList(states, intArrayOf(if (appearance.isNeo) accent else appearance.border, appearance.surfaceAlt))
+        thumbTintList = android.content.res.ColorStateList(states, intArrayOf(accent, secondary))
+        trackTintList = android.content.res.ColorStateList(states, intArrayOf(appearance.accentBorder, appearance.surfaceAlt))
     }
 
     private fun collectSettings() = AppSettings(
@@ -636,7 +603,6 @@ class MainActivity : Activity() {
 
     private fun setBusy(value: Boolean) {
         busy = value
-        appearanceButton.isEnabled = !value
         modelButton.isEnabled = !value
         testButton.isEnabled = !value
         downloadModel.isEnabled = !value && HunyuanModel.supportedDevice && !hunyuanModel.installed
@@ -654,7 +620,7 @@ class MainActivity : Activity() {
 
     private fun showConnectionStatus(message: String, error: Boolean = false) {
         connectionStatus.text = message
-        connectionStatus.setTextColor(if (error) errorColor else accentText)
+        connectionStatus.setTextColor(if (error) errorColor else accent)
         connectionStatus.announceForAccessibility(message)
     }
 
@@ -804,6 +770,7 @@ class MainActivity : Activity() {
         }
         sessionStatus.text = when {
             running -> TranslationService.statusText
+            capturePending -> "正在启动屏幕翻译…"
             !Settings.canDrawOverlays(this) -> "请先开启悬浮窗权限。"
             configurationHint != null -> configurationHint
             ScreenAccessService.instance == null -> "开始时将引导开启随屏翻无障碍服务。"
@@ -938,23 +905,19 @@ class MainActivity : Activity() {
         if (::delay.isInitialized) delayLabel.text = "画面稳定等待：${delay.progress + 350} 毫秒"
     }
 
-    private fun card(parent: LinearLayout): LinearLayout = LinearLayout(this).apply {
+    private fun card(parent: LinearLayout, inset: Int = appearance.spacing): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        val shadowSpace = if (appearance.isNeo) 6 else 0
-        setPadding(dp(appearance.spacing), dp(appearance.spacing), dp(appearance.spacing + shadowSpace), dp(appearance.spacing + shadowSpace))
-        background = StyleSurfaces.surface(this@MainActivity, appearance)
-        parent.addView(this, layout(bottom = if (appearance.isNeo) 20 else 16))
+        val padding = dp(inset)
+        setPadding(padding, padding, padding, padding)
+        background = StyleSurfaces.surface(this@MainActivity)
+        parent.addView(this, layout(bottom = 12))
     }
 
     private fun label(value: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
         text = value
         textSize = size
         setTextColor(color)
-        if (bold) typeface = Typeface.create(when {
-            appearance.isNeo -> "sans-serif-black"
-            appearance.isGhibli && size >= 17f -> "serif"
-            else -> "sans-serif-medium"
-        }, if (appearance.isNeo) Typeface.BOLD else Typeface.NORMAL)
+        if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setLineSpacing(dp(3).toFloat(), 1.05f)
     }
 
@@ -971,7 +934,7 @@ class MainActivity : Activity() {
             setHintTextColor(secondary)
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            background = rounded(appearance.surfaceAlt, (appearance.buttonRadius / 2).coerceAtLeast(8).toFloat(), borderColor)
+            background = rounded(appearance.surfaceAlt, appearance.buttonRadius)
             setPadding(dp(12), dp(12), dp(12), dp(12))
             minHeight = dp(48)
             parent.addView(this, layout(bottom = 16))
@@ -981,11 +944,10 @@ class MainActivity : Activity() {
     private fun spinner(parent: LinearLayout, title: String, values: List<String>, selected: Int): Spinner {
         val caption = label(title, 13f, foreground, true)
         parent.addView(caption, layout(bottom = 6))
-        val widgetContext = ContextThemeWrapper(this, appearanceStyle())
-        return Spinner(widgetContext, Spinner.MODE_DROPDOWN).apply {
+        return Spinner(this, Spinner.MODE_DROPDOWN).apply {
             id = View.generateViewId()
             caption.labelFor = id
-            adapter = object : ArrayAdapter<String>(widgetContext, android.R.layout.simple_spinner_item, values) {
+            adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, values) {
                 override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
                     super.getView(position, convertView, parent).apply {
                         val textView = this as TextView
@@ -994,14 +956,12 @@ class MainActivity : Activity() {
                         textView.setSingleLine(false)
                         textView.maxLines = 2
                         textView.ellipsize = TextUtils.TruncateAt.END
-                        if (appearance.isCorporate) {
-                            val arrow = widgetContext.getDrawable(android.R.drawable.arrow_down_float)?.mutate()?.apply {
-                                setTint(secondary)
-                                setBounds(0, 0, dp(14), dp(14))
-                            }
-                            textView.setCompoundDrawablesRelative(null, null, arrow, null)
-                            textView.compoundDrawablePadding = dp(8)
+                        val arrow = this@MainActivity.getDrawable(R.drawable.ic_expand_more)?.mutate()?.apply {
+                            setTint(secondary)
+                            setBounds(0, 0, dp(14), dp(14))
                         }
+                        textView.setCompoundDrawablesRelative(null, null, arrow, null)
+                        textView.compoundDrawablePadding = dp(8)
                     }
                 override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
                     super.getDropDownView(position, convertView, parent).apply {
@@ -1014,11 +974,11 @@ class MainActivity : Activity() {
                     }
             }.also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
             setSelection(selected.coerceAtLeast(0))
-            background = rounded(appearance.surfaceAlt, (appearance.buttonRadius / 2).coerceAtLeast(8).toFloat(), borderColor)
-            setPopupBackgroundDrawable(rounded(appearance.surface, appearance.radius.toFloat(), borderColor))
+            background = rounded(appearance.surfaceAlt, appearance.buttonRadius)
+            setPopupBackgroundDrawable(rounded(appearance.surface, appearance.radius))
             setPadding(dp(10), dp(2), dp(10), dp(2))
             minimumHeight = dp(50)
-            parent.addView(this, layout(bottom = 16))
+            parent.addView(this, layout(bottom = 12))
         }
     }
 
@@ -1026,23 +986,20 @@ class MainActivity : Activity() {
         text = value
         textSize = 14f
         isAllCaps = false
-        typeface = Typeface.create(if (appearance.isNeo) "sans-serif-black" else if (appearance.isVapor) "monospace" else "sans-serif-medium",
-            if (appearance.isNeo) Typeface.BOLD else Typeface.NORMAL)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(android.content.res.ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_enabled), intArrayOf()),
-            intArrayOf(if (primary) appearance.onAccent else accentText, appearance.disabled)
+            intArrayOf(if (primary) appearance.onAccent else accent, appearance.disabled)
         ))
-        val fill = if (primary) { if (appearance.isNeo) appearance.brandPink else accent } else appearance.surfaceAlt
-        val face = StyleSurfaces.surface(this@MainActivity, appearance, fill, appearance.buttonRadius,
-            if (appearance.isNeo || appearance.isVapor) borderColor else null)
-        background = if (appearance.isNeo) face else android.graphics.drawable.RippleDrawable(
-            android.content.res.ColorStateList.valueOf(if (appearance.isDark) 0x30FFFFFF else 0x18000000), face, null)
+        background = StyleSurfaces.control(this@MainActivity,
+            fill = if (primary) accent else appearance.surfaceAlt,
+            border = if (primary) null else borderColor,
+            disabledFill = if (primary) appearance.accentSurface else null)
         minHeight = dp(50)
         minimumWidth = 0
         setPadding(dp(8), dp(8), dp(8), dp(8))
         elevation = 0f
         stateListAnimator = null
-        StyleSurfaces.bindPress(this, appearance)
         setOnClickListener { action() }
     }
 
@@ -1057,13 +1014,11 @@ class MainActivity : Activity() {
     }
 
     private fun weighted(left: Int = 0, weight: Float = 1f) = LinearLayout.LayoutParams(0, -2, weight).apply {
-        leftMargin = dp(left)
+        marginStart = dp(left)
     }
 
-    private fun rounded(color: Int, radius: Float, stroke: Int? = null): Drawable =
-        StyleSurfaces.surface(this, appearance, color,
-            if (appearance.isNeo) 0 else if (appearance.isVapor) minOf(4, radius.toInt()) else radius.toInt(),
-            stroke, shadow = false)
+    private fun rounded(color: Int, radius: Int, stroke: Int = borderColor): Drawable =
+        StyleSurfaces.surface(this, color, radius, stroke)
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()

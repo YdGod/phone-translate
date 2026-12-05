@@ -3,13 +3,10 @@ package com.screentranslator.app.overlay
 import android.content.Context
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Typeface
-import android.content.res.ColorStateList
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.RippleDrawable
 import android.hardware.display.DisplayManager
 import android.view.Display
 import android.view.Gravity
@@ -53,7 +50,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     private val settings = SettingsRepository(context)
     private val density = context.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
-    private var appearance = AppAppearance.load(context)
+    private val appearance = AppAppearance
     private val layer = TranslationLayer(context)
     private val bubble = Bubble(context)
     private var panel: View? = null
@@ -140,19 +137,10 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     }
 
     fun setStatus(value: String, autoEnabled: Boolean) {
-        refreshAppearance()
         status = value; auto = autoEnabled
         liveStatus?.text = value + renderingSummary.statusSuffix
         bubble.active = autoEnabled
         refreshBubbleLabel()
-    }
-
-    private fun refreshAppearance() {
-        val updated = AppAppearance.load(context)
-        if (appearance.id != updated.id) {
-            appearance = updated
-            bubble.refreshAppearance()
-        }
     }
 
     private fun refreshBubbleLabel() {
@@ -183,7 +171,6 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     }
 
     private fun showMenu() {
-        refreshAppearance()
         val content = container()
         addHeader(content, "随屏翻", if (auto) "自动翻译" else "手动模式")
         liveStatus = label(status + renderingSummary.statusSuffix, 13f).apply {
@@ -192,7 +179,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
             background = rounded(appearance.surfaceAlt, appearance.buttonRadius)
         }.also { content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }) }
         addButton(content, "翻译一次", primary = true) { showTranslation(); closePanel(); callbacks.translateOnce() }
-        addButton(content, if (auto) "暂停自动翻译" else "开启自动翻译", highlight = appearance.isNeo) { closePanel(); callbacks.toggleAuto() }
+        addButton(content, if (auto) "暂停自动翻译" else "开启自动翻译") { closePanel(); callbacks.toggleAuto() }
         addButton(content, if (original) "显示译文" else "查看原文") {
             original = !original
             if (original) layer.clear() else layer.show(blocks, sourceW, sourceH, settings.blackPanelEmbedding)
@@ -214,7 +201,6 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     }
 
     private fun showTranscript() {
-        refreshAppearance()
         liveStatus = null
         val content = container()
         addHeader(content, "完整译文", "${blocks.size} 个区域")
@@ -250,52 +236,49 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
 
     private fun label(text: String, size: Float) = TextView(context).apply {
         this.text = text; textSize = size; setTextColor(appearance.foreground)
-        typeface = Typeface.create(appearance.bodyFont, Typeface.NORMAL)
         setLineSpacing(dp(2).toFloat(), 1f)
     }
 
     private fun addHeader(parent: LinearLayout, title: String, badge: String) {
         val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(label(title, if (appearance.isNeo) 26f else 22f).apply {
-            typeface = Typeface.create(if (appearance.id == "paper") "serif" else appearance.titleFont,
-                if (appearance.isNeo) Typeface.BOLD else Typeface.NORMAL)
+        header.addView(label(title, 22f).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(label(badge, 11f).apply {
-            setTextColor(appearance.accentText)
+            setTextColor(appearance.accent)
             setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = rounded(if (appearance.isNeo) appearance.brandPink else appearance.surfaceAlt,
-                if (appearance.isNeo) 0 else if (appearance.isVapor) 4 else 24)
+            background = rounded(appearance.accentSurface, appearance.buttonRadius)
         })
         parent.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
     }
 
     private fun divider(parent: LinearLayout) {
         parent.addView(View(context).apply { setBackgroundColor(appearance.border) },
-            LinearLayout.LayoutParams(-1, dp(if (appearance.isNeo) 3 else 1).coerceAtLeast(1)).apply { topMargin = dp(14); bottomMargin = dp(5) })
+            LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)).apply { topMargin = dp(14); bottomMargin = dp(5) })
     }
 
-    private fun rounded(color: Int, radius: Int, border: Boolean = false, shadow: Boolean = false): Drawable =
-        StyleSurfaces.surface(context, appearance, fill = color, radius = radius,
-            border = if (border) { if (appearance.isVapor) appearance.brandPink else appearance.border } else null, shadow = shadow)
+    private fun rounded(color: Int, radius: Int): Drawable =
+        StyleSurfaces.surface(context, color, radius)
 
     private fun addButton(parent: LinearLayout, text: String, primary: Boolean = false,
-                          quiet: Boolean = false, destructive: Boolean = false, highlight: Boolean = false, action: () -> Unit) {
+                          quiet: Boolean = false, destructive: Boolean = false, action: () -> Unit) {
         parent.addView(Button(context).apply {
             this.text = text; isAllCaps = false; textSize = 14f
-            typeface = Typeface.create(if (appearance.isNeo || appearance.isVapor) appearance.bodyFont else "sans-serif-medium",
-                if (appearance.isNeo) Typeface.BOLD else Typeface.NORMAL)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(when { destructive -> appearance.danger; primary -> appearance.onAccent; else -> appearance.foreground })
-            val fill = when { primary -> if (appearance.isNeo) appearance.brandPink else appearance.accent; highlight -> appearance.accent; quiet -> appearance.surface; else -> appearance.surfaceAlt }
-            val face = rounded(fill, appearance.buttonRadius, shadow = appearance.isNeo || !quiet)
-            background = if (appearance.isNeo) face else RippleDrawable(ColorStateList.valueOf(appearance.border), face, null)
+            val fill = when {
+                primary -> appearance.accent
+                quiet -> appearance.surface
+                else -> appearance.surfaceAlt
+            }
+            background = StyleSurfaces.control(context, fill, if (primary) null else appearance.border)
             minHeight = dp(if (primary) 54 else 48)
             minimumWidth = 0
             setPadding(dp(12), dp(10), dp(12), dp(10))
             stateListAnimator = null
             elevation = 0f
             setOnClickListener { action() }
-            StyleSurfaces.bindPress(this, appearance)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(if (appearance.isNeo) 10 else if (quiet) 2 else 7) })
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(if (quiet) 2 else 7) })
     }
 
     private fun showPanel(view: View) {
@@ -312,9 +295,8 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         val height = minOf(view.measuredHeight, maxHeight)
         val scroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
-            background = rounded(appearance.surface, appearance.radius, border = true, shadow = true)
-            clipToOutline = !appearance.isNeo && !appearance.isVapor
-            elevation = if (appearance.isNeo || appearance.isVapor || appearance.isGhibli || appearance.isCorporate) 0f else dp(12).toFloat()
+            background = rounded(appearance.surface, appearance.radius)
+            clipToOutline = true
             addView(view, android.widget.FrameLayout.LayoutParams(-1, -2))
         }
         panel = scroll
@@ -352,55 +334,21 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     private class Bubble(context: Context) : View(context) {
         var active = true
         var label = "译"
-        private var appearance = AppAppearance.load(context)
+        private val appearance = AppAppearance
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        fun refreshAppearance() { appearance = AppAppearance.load(context); invalidate() }
         override fun performClick(): Boolean {
             super.performClick()
             return true
         }
         override fun onDraw(canvas: Canvas) {
             paint.style = Paint.Style.FILL
-            when {
-                appearance.isNeo -> {
-                    paint.color = Color.BLACK
-                    val offset = resources.displayMetrics.density * 2f
-                    canvas.drawCircle(width / 2f + offset, height / 2f + offset, width * .44f, paint)
-                    canvas.drawCircle(width / 2f, height / 2f, width * .445f, paint)
-                    paint.color = if (active) appearance.accent else appearance.surfaceAlt
-                    canvas.drawCircle(width / 2f, height / 2f, width * .375f, paint)
-                }
-                appearance.isVapor -> {
-                    // Static neon rings: no recurring animation or capture-invalidating pulse.
-                    paint.color = appearance.brandCyan
-                    canvas.drawCircle(width / 2f, height / 2f, width * .47f, paint)
-                    paint.color = appearance.surface
-                    canvas.drawCircle(width / 2f, height / 2f, width * .44f, paint)
-                    paint.color = appearance.brandPink
-                    canvas.drawCircle(width / 2f, height / 2f, width * .415f, paint)
-                    paint.color = appearance.surface
-                    canvas.drawCircle(width / 2f, height / 2f, width * .385f, paint)
-                    paint.color = if (active) appearance.accent else appearance.surfaceAlt
-                    canvas.drawCircle(width / 2f, height / 2f, width * .35f, paint)
-                }
-                appearance.isGhibli -> {
-                    paint.color = appearance.border
-                    canvas.drawCircle(width / 2f, height / 2f, width * .47f, paint)
-                    paint.color = appearance.surface
-                    canvas.drawCircle(width / 2f, height / 2f, width * .445f, paint)
-                    paint.color = if (active) appearance.accent else appearance.surfaceAlt
-                    canvas.drawCircle(width / 2f, height / 2f, width * .41f, paint)
-                }
-                else -> {
-                    paint.color = appearance.surface
-                    canvas.drawCircle(width / 2f, height / 2f, width * .47f, paint)
-                    paint.color = if (active) appearance.accent else appearance.surfaceAlt
-                    canvas.drawCircle(width / 2f, height / 2f, width * .425f, paint)
-                }
-            }
+            paint.color = appearance.surface
+            canvas.drawCircle(width / 2f, height / 2f, width * .47f, paint)
+            paint.color = if (active) appearance.accent else appearance.surfaceAlt
+            canvas.drawCircle(width / 2f, height / 2f, width * .425f, paint)
             paint.color = if (active) appearance.onAccent else appearance.foreground
             paint.textSize = width * .38f; paint.textAlign = Paint.Align.CENTER
-            paint.typeface = Typeface.create(appearance.bodyFont, if (appearance.isNeo) Typeface.BOLD else Typeface.NORMAL)
+            paint.typeface = Typeface.DEFAULT
             val baseline = height / 2f - (paint.fontMetrics.ascent + paint.fontMetrics.descent) / 2f
             canvas.drawText(label, width / 2f, baseline, paint)
         }

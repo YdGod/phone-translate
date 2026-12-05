@@ -23,8 +23,6 @@ class OcrImageInstrumentation : Instrumentation() {
     private var multilingual = false
     private var manga = false
     private var mangaModel = false
-    private var appearance = false
-    private var ghibli = false
     private var corporate = false
     private var progressive = false
     private var coloredManga = false
@@ -41,9 +39,7 @@ class OcrImageInstrumentation : Instrumentation() {
         multilingual = arguments?.getString("suite") == "multilingual"
         manga = arguments?.getString("suite") == "manga"
         mangaModel = arguments?.getString("suite") == "manga_model"
-        appearance = arguments?.getString("suite") == "appearance"
-        ghibli = arguments?.getString("suite") == "ghibli"
-        corporate = arguments?.getString("suite") == "corporate"
+        corporate = arguments?.getString("suite") in setOf("corporate", "appearance")
         progressive = arguments?.getString("suite") == "progressive"
         coloredManga = arguments?.getString("suite") == "color_manga"
         translatedOcr = arguments?.getString("translations64")
@@ -122,23 +118,15 @@ class OcrImageInstrumentation : Instrumentation() {
             return
         }
         if (corporate) {
-            AppearanceGalleryChecks.run(this, onlyCorporate = true)
+            AppearanceGalleryChecks.run(this)
             return
         }
         if (coloredManga) {
             com.screentranslator.app.overlay.ColoredMangaChecks.run(this, translatedOcr, approvedDeepSeek)
             return
         }
-        if (ghibli) {
-            AppearanceGalleryChecks.run(this, onlyGhibli = true)
-            return
-        }
         if (progressive) {
             ProgressiveOcrChecks.run(this)
-            return
-        }
-        if (appearance) {
-            AppearanceGalleryChecks.run(this)
             return
         }
         if (manga) {

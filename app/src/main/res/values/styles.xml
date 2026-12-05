@@ -2,42 +2,10 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#2851C8</item>
+        <item name="android:colorAccent">#2158B4</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:windowBackground">#F5F7FF</item>
-    </style>
-    <style name="AppThemeDark" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#B9A6FF</item>
-        <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:windowBackground">#10131E</item>
-    </style>
-    <style name="AppThemePaper" parent="AppTheme">
-        <item name="android:colorAccent">#A44926</item>
-        <item name="android:windowBackground">#F6F1E8</item>
-    </style>
-    <style name="AppThemeNeo" parent="AppTheme">
-        <item name="android:fontFamily">monospace</item>
-        <item name="android:colorAccent">#000000</item>
-        <item name="android:windowBackground">#FFFFFF</item>
-    </style>
-    <style name="AppThemeVapor" parent="AppThemeDark">
-        <item name="android:fontFamily">monospace</item>
-        <item name="android:colorAccent">#01CDFE</item>
-        <item name="android:windowBackground">#0D0221</item>
-    </style>
-    <style name="AppThemeGhibli" parent="AppTheme">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#345B48</item>
-        <item name="android:windowBackground">#F4E4BC</item>
-    </style>
-    <style name="AppThemeCorporate" parent="AppTheme">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#2563EB</item>
-        <item name="android:windowBackground">#F8FAFC</item>
+        <item name="android:windowBackground">#F3F6FA</item>
     </style>
 </resources>

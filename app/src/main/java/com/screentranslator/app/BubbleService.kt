@@ -10,14 +10,11 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Typeface
-import android.content.res.ColorStateList
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.RippleDrawable
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.IBinder
@@ -48,7 +45,7 @@ class BubbleService : Service() {
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var menu: View? = null
     private var destroyed = false
-    private val appearance get() = AppAppearance.load(this)
+    private val appearance = AppAppearance
 
     private val healthCheck = object : Runnable {
         override fun run() {
@@ -58,7 +55,6 @@ class BubbleService : Service() {
                     stopSelf()
                     return
                 }
-                bubble?.refreshAppearance()
             } catch (error: Exception) {
                 fail("悬浮球暂时不可用，请返回随屏翻重新开启。", error)
                 return
@@ -83,7 +79,6 @@ class BubbleService : Service() {
                     }
                     startForegroundNotification()
                     if (bubble == null) attachBubble()
-                    bubble?.refreshAppearance()
                     isRunning = bubble != null
                     handler.removeCallbacks(healthCheck)
                     handler.postDelayed(healthCheck, 1500)
@@ -186,7 +181,6 @@ class BubbleService : Service() {
             val context = uiContext ?: return
             val manager = windowManager ?: return
             val theme = appearance
-            bubble?.refreshAppearance()
             val content = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(20), dp(20), dp(20), dp(14))
@@ -194,34 +188,30 @@ class BubbleService : Service() {
             val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
             header.addView(TextView(context).apply {
                 text = "随屏翻"
-                textSize = if (theme.isNeo) 26f else 22f
+                textSize = 22f
                 setTextColor(theme.foreground)
-                typeface = Typeface.create(if (theme.id == "paper") "serif" else theme.titleFont,
-                    if (theme.isNeo) Typeface.BOLD else Typeface.NORMAL)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             }, LinearLayout.LayoutParams(0, -2, 1f))
             header.addView(TextView(context).apply {
                 text = "待机"
                 textSize = 11f
-                typeface = Typeface.create(theme.bodyFont, Typeface.NORMAL)
-                setTextColor(theme.accentText)
+                setTextColor(theme.accent)
                 setPadding(dp(10), dp(6), dp(10), dp(6))
-                background = rounded(if (theme.isNeo) theme.brandPink else theme.surfaceAlt,
-                    if (theme.isNeo) 0 else if (theme.isVapor) 4 else 24)
+                background = rounded(theme.accentSurface, theme.buttonRadius)
             })
             content.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
             content.addView(TextView(context).apply {
                 text = "尚未开始翻译。点击开启，或先配置翻译服务。"
                 textSize = 13f
-                typeface = Typeface.create(theme.bodyFont, Typeface.NORMAL)
                 setTextColor(theme.secondary)
                 setLineSpacing(dp(3).toFloat(), 1f)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 background = rounded(theme.surfaceAlt, theme.buttonRadius)
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
             addButton(content, "开启翻译", primary = true) { openMain(requestCapture = true) }
-            addButton(content, "打开设置", highlight = theme.isNeo) { openMain(requestCapture = false) }
+            addButton(content, "打开设置") { openMain(requestCapture = false) }
             content.addView(View(context).apply { setBackgroundColor(theme.border) },
-                LinearLayout.LayoutParams(-1, dp(if (theme.isNeo) 3 else 1).coerceAtLeast(1)).apply { topMargin = dp(14); bottomMargin = dp(5) })
+                LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)).apply { topMargin = dp(14); bottomMargin = dp(5) })
             addButton(content, "关闭悬浮球", quiet = true, destructive = true) {
                 getSharedPreferences(FLOW_PREFERENCES, MODE_PRIVATE).edit().putBoolean(ENABLED_KEY, false).apply()
                 stopSelf()
@@ -233,9 +223,8 @@ class BubbleService : Service() {
             val height = minOf(content.measuredHeight, (bounds.height() - dp(24)).coerceAtLeast(1))
             val scroll = ScrollView(context).apply {
                 isVerticalScrollBarEnabled = false
-                clipToOutline = !theme.isNeo && !theme.isVapor
-                background = rounded(theme.surface, theme.radius, border = true, shadow = true)
-                elevation = if (theme.isNeo || theme.isVapor || theme.isGhibli || theme.isCorporate) 0f else dp(12).toFloat()
+                clipToOutline = true
+                background = rounded(theme.surface, theme.radius)
                 addView(content, android.widget.FrameLayout.LayoutParams(-1, -2))
             }
             val params = overlayParams(width, height).apply {
@@ -254,27 +243,28 @@ class BubbleService : Service() {
     }
 
     private fun addButton(parent: LinearLayout, label: String, primary: Boolean = false,
-                          quiet: Boolean = false, destructive: Boolean = false, highlight: Boolean = false, onClick: () -> Unit) {
+                          quiet: Boolean = false, destructive: Boolean = false, onClick: () -> Unit) {
         val context = uiContext ?: return
         val theme = appearance
         parent.addView(Button(context).apply {
             text = label
             textSize = 14f
             isAllCaps = false
-            typeface = Typeface.create(if (theme.isNeo || theme.isVapor) theme.bodyFont else "sans-serif-medium",
-                if (theme.isNeo) Typeface.BOLD else Typeface.NORMAL)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(when { destructive -> theme.danger; primary -> theme.onAccent; else -> theme.foreground })
-            val fill = when { primary -> if (theme.isNeo) theme.brandPink else theme.accent; highlight -> theme.accent; quiet -> theme.surface; else -> theme.surfaceAlt }
-            val face = rounded(fill, theme.buttonRadius, shadow = theme.isNeo || !quiet)
-            background = if (theme.isNeo) face else RippleDrawable(ColorStateList.valueOf(theme.border), face, null)
+            val fill = when {
+                primary -> theme.accent
+                quiet -> theme.surface
+                else -> theme.surfaceAlt
+            }
+            background = StyleSurfaces.control(context, fill, if (primary) null else theme.border)
             minHeight = dp(if (primary) 54 else 48)
             minimumWidth = 0
             setPadding(dp(12), dp(10), dp(12), dp(10))
             stateListAnimator = null
             elevation = 0f
             setOnClickListener { onClick() }
-            StyleSurfaces.bindPress(this, theme)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(if (theme.isNeo) 10 else if (quiet) 2 else 7) })
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(if (quiet) 2 else 7) })
     }
 
     private fun openMain(requestCapture: Boolean) {
@@ -337,9 +327,8 @@ class BubbleService : Service() {
         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
     }
 
-    private fun rounded(color: Int, radiusDp: Int, border: Boolean = false, shadow: Boolean = false): Drawable =
-        StyleSurfaces.surface(uiContext ?: this, appearance, fill = color, radius = radiusDp,
-            border = if (border) { if (appearance.isVapor) appearance.brandPink else appearance.border } else null, shadow = shadow)
+    private fun rounded(color: Int, radiusDp: Int): Drawable =
+        StyleSurfaces.surface(uiContext ?: this, color, radiusDp)
 
     private fun dp(value: Int) = (value * (uiContext ?: this).resources.displayMetrics.density).toInt()
 
@@ -377,56 +366,20 @@ class BubbleService : Service() {
 
     private class BubbleView(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var appearance = AppAppearance.load(context)
-        fun refreshAppearance() {
-            val updated = AppAppearance.load(context)
-            if (appearance.id != updated.id) { appearance = updated; invalidate() }
-        }
+        private val appearance = AppAppearance
         override fun performClick(): Boolean {
             super.performClick()
             return true
         }
         override fun onDraw(canvas: Canvas) {
             paint.style = Paint.Style.FILL
-            when {
-                appearance.isNeo -> {
-                    paint.color = Color.BLACK
-                    val offset = resources.displayMetrics.density * 2f
-                    canvas.drawCircle(width / 2f + offset, height / 2f + offset, width * .44f, paint)
-                    canvas.drawCircle(width / 2f, height / 2f, width * .445f, paint)
-                    paint.color = appearance.accent
-                    canvas.drawCircle(width / 2f, height / 2f, width * .375f, paint)
-                }
-                appearance.isVapor -> {
-                    paint.color = appearance.brandCyan
-                    canvas.drawCircle(width / 2f, height / 2f, width * .47f, paint)
-                    paint.color = appearance.surface
-                    canvas.drawCircle(width / 2f, height / 2f, width * .44f, paint)
-                    paint.color = appearance.brandPink
-                    canvas.drawCircle(width / 2f, height / 2f, width * .415f, paint)
-                    paint.color = appearance.surface
-                    canvas.drawCircle(width / 2f, height / 2f, width * .385f, paint)
-                    paint.color = appearance.accent
-                    canvas.drawCircle(width / 2f, height / 2f, width * .35f, paint)
-                }
-                appearance.isGhibli -> {
-                    paint.color = appearance.border
-                    canvas.drawCircle(width / 2f, height / 2f, width * .47f, paint)
-                    paint.color = appearance.surface
-                    canvas.drawCircle(width / 2f, height / 2f, width * .445f, paint)
-                    paint.color = appearance.accent
-                    canvas.drawCircle(width / 2f, height / 2f, width * .41f, paint)
-                }
-                else -> {
-                    paint.color = appearance.surface
-                    canvas.drawCircle(width / 2f, height / 2f, width * .47f, paint)
-                    paint.color = appearance.accent
-                    canvas.drawCircle(width / 2f, height / 2f, width * .425f, paint)
-                }
-            }
+            paint.color = appearance.surface
+            canvas.drawCircle(width / 2f, height / 2f, width * .47f, paint)
+            paint.color = appearance.accent
+            canvas.drawCircle(width / 2f, height / 2f, width * .425f, paint)
             paint.color = appearance.onAccent
             paint.textAlign = Paint.Align.CENTER
-            paint.typeface = Typeface.create(appearance.bodyFont, if (appearance.isNeo) Typeface.BOLD else Typeface.NORMAL)
+            paint.typeface = Typeface.DEFAULT
             paint.textSize = width * .38f
             val baseline = height / 2f - (paint.fontMetrics.ascent + paint.fontMetrics.descent) / 2f
             canvas.drawText("译", width / 2f, baseline, paint)

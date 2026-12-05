@@ -191,25 +191,24 @@ class OverlayCaptureTest {
         }
     }
 
-    @Test fun changingAppearanceRecolorsControlsWithoutChangingTranslatedPagePixels() {
+    @Test fun pausingAutoTranslationRecolorsControlWithoutChangingTranslatedPagePixels() {
         val screen = layer.context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
         overlay.show(listOf(ScreenText("Source label", Rect(120, 240, 780, 300),
             Color.BLUE, Color.YELLOW, 60f, translated = "翻译后的文字")), screen.width(), screen.height())
         advanceFrames(100)
         val originalPage = renderLayer()
         try {
-            for (theme in AppAppearance.all) {
-                AppAppearance.save(service, theme.id)
-                overlay.setStatus("已翻译 1 个区域", true)
+            for (auto in listOf(true, false)) {
+                overlay.setStatus("已翻译 1 个区域", auto)
                 advanceFrames(100)
                 val control = Bitmap.createBitmap(bubble.width, bubble.height, Bitmap.Config.ARGB_8888)
                 try {
                     bubble.draw(Canvas(control))
-                    // Sample a solid part of the circular control, away from the glyph and edge.
-                    assertEquals(theme.accent, control.getPixel(control.width / 2, control.height / 4))
+                    val fill = if (auto) AppAppearance.accent else AppAppearance.surfaceAlt
+                    assertEquals(fill, control.getPixel(control.width / 2, control.height / 4))
                 } finally { control.recycle() }
                 val page = renderLayer()
-                try { assertTrue("App theme must not recolor the OCR-matched translation layer", originalPage.sameAs(page)) }
+                try { assertTrue(originalPage.sameAs(page)) }
                 finally { page.recycle() }
             }
         } finally { originalPage.recycle() }
@@ -217,64 +216,37 @@ class OverlayCaptureTest {
 
     @Test @Config(qualifiers = "w360dp-h480dp-xxhdpi")
     fun menuOnSmallDisplayUsesAScrollViewportAndRetainsEveryAction() {
-        for (id in listOf("midnight", "neo_brutalist", "vaporwave")) {
-            AppAppearance.save(service, id)
-            bubble.performClick()
-            advanceFrames(100)
-            val panel = windows().single { it !== bubble && it !== layer }
-            assertTrue(panel is ScrollView)
-            val screen = panel.context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
-            val params = panel.layoutParams as WindowManager.LayoutParams
-            assertTrue(params.height > 0 && params.y + params.height <= screen.height())
-            assertNotNull(menuButton("翻译一次"))
-            assertNotNull(menuButton("结束屏幕翻译"))
-            menuButton("收起").performClick()
-            advanceFrames(100)
-            assertEquals(2, windows().size)
-        }
+        bubble.performClick()
+        advanceFrames(100)
+        val panel = windows().single { it !== bubble && it !== layer }
+        assertTrue(panel is ScrollView)
+        val screen = panel.context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        val params = panel.layoutParams as WindowManager.LayoutParams
+        assertTrue(params.height > 0 && params.y + params.height <= screen.height())
+        assertNotNull(menuButton("翻译一次"))
+        assertNotNull(menuButton("结束屏幕翻译"))
+        menuButton("收起").performClick()
+        advanceFrames(100)
+        assertEquals(2, windows().size)
     }
 
-    @Test fun styleKitBubbleRingsRemainStaticAndDraggingStillMovesTheWindow() {
-        for (id in listOf("neo_brutalist", "vaporwave")) {
-            AppAppearance.save(service, id)
-            overlay.setStatus("已翻译 1 个区域", true)
-            advanceFrames(100)
-            val theme = AppAppearance.load(service)
-            val before = Bitmap.createBitmap(bubble.width, bubble.height, Bitmap.Config.ARGB_8888)
-            try {
-                bubble.draw(Canvas(before))
-                if (id == "neo_brutalist") {
-                    assertEquals("Neo circle has a real black outline", Color.BLACK,
-                        before.getPixel(before.width / 2, (before.height * .1f).toInt()))
-                } else {
-                    val pixels = IntArray(before.width * before.height)
-                    before.getPixels(pixels, 0, before.width, 0, 0, before.width, before.height)
-                    assertTrue("Vapor ring includes cyan", pixels.any { it == theme.brandCyan })
-                    assertTrue("Vapor ring includes pink", pixels.any { it == theme.brandPink })
-                }
-                advanceFrames(5000)
-                val after = Bitmap.createBitmap(before.width, before.height, Bitmap.Config.ARGB_8888)
-                try { bubble.draw(Canvas(after)); assertTrue("Neon decorations must not pulse", before.sameAs(after)) }
-                finally { after.recycle() }
-            } finally { before.recycle() }
-
-            val params = bubble.layoutParams as WindowManager.LayoutParams
-            val oldX = params.x
-            val oldY = params.y
-            val delta = 24f * bubble.resources.displayMetrics.density
-            val x = bubble.width / 2f
-            val y = bubble.height / 2f
-            for ((action, point) in listOf(
-                MotionEvent.ACTION_DOWN to (x to y),
-                MotionEvent.ACTION_MOVE to (x - delta to y + delta),
-                MotionEvent.ACTION_CANCEL to (x - delta to y + delta)
-            )) {
-                val event = MotionEvent.obtain(0, 10, action, point.first, point.second, 0)
-                try { bubble.dispatchTouchEvent(event) } finally { event.recycle() }
-            }
-            assertTrue("Theme press styling must not replace the drag listener", params.x < oldX)
-            assertTrue(params.y > oldY)
+    @Test fun bubbleKeepsItsDragBehavior() {
+        val params = bubble.layoutParams as WindowManager.LayoutParams
+        val oldX = params.x
+        val oldY = params.y
+        val delta = 24f * bubble.resources.displayMetrics.density
+        val x = bubble.width / 2f
+        val y = bubble.height / 2f
+        for ((action, point) in listOf(
+            MotionEvent.ACTION_DOWN to (x to y),
+            MotionEvent.ACTION_MOVE to (x - delta to y + delta),
+            MotionEvent.ACTION_CANCEL to (x - delta to y + delta)
+        )) {
+            val event = MotionEvent.obtain(0, 10, action, point.first, point.second, 0)
+            try { bubble.dispatchTouchEvent(event) } finally { event.recycle() }
         }
+        assertTrue("The bubble must move when dragged", params.x < oldX)
+        assertTrue(params.y > oldY)
     }
 
     private fun windows(): List<View> = Shadow.extract<ShadowWindowManagerImpl>(

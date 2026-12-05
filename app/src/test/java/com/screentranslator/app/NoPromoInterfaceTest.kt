@@ -14,7 +14,6 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
-import com.screentranslator.app.ui.AppAppearance
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -28,7 +27,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 import kotlin.math.roundToInt
 
-/** The settings UI must remain an operational tool in every palette, without a marketing hero. */
+/** The settings UI keeps its controls above the fold with compact launcher branding. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w320dp-h640dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -39,7 +38,6 @@ class NoPromoInterfaceTest {
         app.getSharedPreferences("app_flow", Context.MODE_PRIVATE).edit().clear()
             .putBoolean("onboarding_seen", true).commit()
         app.getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE).edit().clear().commit()
-        AppAppearance.save(app, AppAppearance.default.id)
         // The viewport regression intentionally measures normal text scale, independently
         // of another test's accessibility configuration.
         val configuration = Configuration(app.resources.configuration).apply { fontScale = 1f }
@@ -47,54 +45,44 @@ class NoPromoInterfaceTest {
         app.resources.updateConfiguration(configuration, app.resources.displayMetrics)
     }
 
-    @Test fun everyThemeRemovesPromotionalCopyAndArtworkFromAllSettingsPages() {
-        assertTrue("the new corporate style must join the existing themes",
-            AppAppearance.all.any { it.id == "corporate_clean" })
-        assertTrue(AppAppearance.all.size >= 7)
-        for (theme in AppAppearance.all) {
-            AppAppearance.save(RuntimeEnvironment.getApplication(), theme.id)
-            Robolectric.buildActivity(MainActivity::class.java).use { controller ->
-                val activity = controller.setup().get()
-                val views = descendants(activity.findViewById(android.R.id.content)).toList()
-                val labels = views.filterIsInstance<TextView>().map { compact(it.text.toString()) }
-                val bannedPhrases = listOf(
-                    "看不懂？", "直接翻。", "每一屏，", "都看得懂", "世界就在眼前", "穿越屏幕",
-                    "把世界，读成故事", "慢慢读", "阅读，不必切换思路", "停下来，读懂屏幕",
-                    "让每一页，都有新的风景", "跨越语言边界", "找到你的翻译伙伴", "准备好，就向更远的世界出发",
-                    "照顾你的阅读节奏", "让每次停留，都刚刚好", "NEON READER", "SCREEN / TRANSLATE",
-                    "TRANSLATION.EXE", "CONNECTION.EXE", "READING.INI"
-                )
-                for (phrase in bannedPhrases) {
-                    assertFalse("${theme.id}: leftover promotional copy '$phrase'", labels.any { compact(phrase) in it })
-                }
-                assertTrue("${theme.id}: no promotional image should remain in the settings tree",
-                    views.none { it is ImageView })
-                val oldArtworkTypes = setOf("StyleHeroArt", "GhibliLandscape", "TranslationEmblem", "ChromeHeadline", "LeafSprig")
-                assertTrue("${theme.id}: no old custom-drawn hero/decorative view should remain",
-                    views.none { it.javaClass.simpleName in oldArtworkTypes })
-                assertTrue("${theme.id}: keep a clear functional screen-translation heading",
-                    labels.any { it == "屏幕翻译" })
+    @Test fun homeUsesOnlyOneDecorativeImageAndHasNoSkinPickerOrMarketingCopy() {
+        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+            val activity = controller.setup().get()
+            val views = descendants(activity.findViewById(android.R.id.content)).toList()
+            val labels = views.filterIsInstance<TextView>().map { compact(it.text.toString()) }
+            val bannedPhrases = listOf(
+                "外观", "看不懂？", "直接翻。", "每一屏，", "都看得懂", "世界就在眼前", "穿越屏幕",
+                "把世界，读成故事", "慢慢读", "阅读，不必切换思路", "停下来，读懂屏幕",
+                "让每一页，都有新的风景", "跨越语言边界", "找到你的翻译伙伴", "准备好，就向更远的世界出发",
+                "照顾你的阅读节奏", "让每次停留，都刚刚好", "NEON READER", "SCREEN / TRANSLATE",
+                "TRANSLATION.EXE", "CONNECTION.EXE", "READING.INI"
+            )
+            for (phrase in bannedPhrases) {
+                assertFalse("Unexpected settings copy: '$phrase'", labels.any { compact(phrase) in it })
             }
+            val mascot = views.filterIsInstance<ImageView>().single()
+            assertNotNull(mascot.drawable)
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, mascot.importantForAccessibility)
+            assertTrue(labels.any { it == "屏幕翻译" })
         }
     }
 
-    @Test fun startAndLanguageSelectorsFitTheInitial320By640ViewportInEveryTheme() {
-        for (theme in AppAppearance.all) {
-            AppAppearance.save(RuntimeEnvironment.getApplication(), theme.id)
-            Robolectric.buildActivity(MainActivity::class.java).use { controller ->
-                val activity = controller.setup().get()
-                layoutPhone(activity)
-                val start = field<Button>(activity, "start")
-                val sourceLanguage = field<Spinner>(activity, "sourceLanguage")
-                val language = field<Spinner>(activity, "language")
-                val save = field<Button>(activity, "saveButton")
-                assertFullyVisibleInFirstViewport(theme.id, start)
-                assertFullyVisibleInFirstViewport(theme.id, sourceLanguage)
-                assertFullyVisibleInFirstViewport(theme.id, language)
-                assertFullyVisibleInFirstViewport(theme.id, save)
-                assertTrue("${theme.id}: start is actionable before configuration validation", start.isEnabled && start.hasOnClickListeners())
-                assertTrue("${theme.id}: target choices remain available", language.adapter.count >= 5)
-            }
+    @Test fun startAndLanguageSelectorsFitTheInitial320By640Viewport() {
+        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+            val activity = controller.setup().get()
+            layoutPhone(activity)
+            val start = field<Button>(activity, "start")
+            val sourceLanguage = field<Spinner>(activity, "sourceLanguage")
+            val language = field<Spinner>(activity, "language")
+            val translationMode = field<Spinner>(activity, "translationMode")
+            val save = field<Button>(activity, "saveButton")
+            assertFullyVisibleInFirstViewport("home", start)
+            assertFullyVisibleInFirstViewport("home", sourceLanguage)
+            assertFullyVisibleInFirstViewport("home", language)
+            assertFullyVisibleInFirstViewport("home", translationMode)
+            assertFullyVisibleInFirstViewport("home", save)
+            assertTrue(start.isEnabled && start.hasOnClickListeners())
+            assertTrue(language.adapter.count >= 5)
         }
     }
 

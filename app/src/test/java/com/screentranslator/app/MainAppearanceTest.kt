@@ -1,12 +1,15 @@
 package com.screentranslator.app
 
 import android.content.Context
+import android.graphics.drawable.ColorDrawable
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.Spinner
 import android.widget.Switch
 import com.screentranslator.app.data.AppSettings
 import com.screentranslator.app.data.SettingsRepository
+import com.screentranslator.app.data.TranslationMode
 import com.screentranslator.app.ui.AppAppearance
 import org.junit.Assert.*
 import org.junit.Before
@@ -27,10 +30,9 @@ class MainAppearanceTest {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("app_flow", Context.MODE_PRIVATE).edit().clear().putBoolean("onboarding_seen", true).commit()
         app.getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE).edit().clear().commit()
-        AppAppearance.save(app, AppAppearance.all.first().id)
     }
 
-    @Test fun switchingEveryStyleKeepsUnsavedConnectionAndReadingSettingsWithoutStartingServices() {
+    @Test fun navigatingPagesKeepsUnsavedConnectionAndReadingSettingsWithoutStartingServices() {
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             val activity = controller.setup().get()
             field<EditText>(activity, "endpoint").setText("https://example.com/v1")
@@ -41,11 +43,10 @@ class MainAppearanceTest {
             field<Switch>(activity, "automatic").isChecked = false
             val before = collect(activity)
             val stored = activity.getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE).all.toMap()
-            for (theme in AppAppearance.all) {
-                selectTheme(activity, theme.id)
+            for (page in listOf(1, 2, 0)) {
+                showPage(activity, page)
                 assertEquals(before, collect(activity))
-                assertNotNull("theme rebuild must keep credentials masked", field<EditText>(activity, "secret").transformationMethod)
-                assertEquals(theme.id, AppAppearance.load(activity).id)
+                assertNotNull(field<EditText>(activity, "secret").transformationMethod)
                 assertEquals(stored, activity.getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE).all)
             }
             assertTrue(shadowOf(activity).allStartedServices.isEmpty())
@@ -75,7 +76,7 @@ class MainAppearanceTest {
         }
     }
 
-    @Test fun navigationExposesConnectionAndKeepsItsPageWhenStyleChanges() {
+    @Test fun navigationExposesConnectionAndKeepsSaveAvailable() {
         RuntimeEnvironment.getApplication().getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE)
             .edit().putString("translation_mode", "AI").commit()
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
@@ -84,8 +85,6 @@ class MainAppearanceTest {
             assertTrue(visibleThroughParents(field<View>(activity, "saveButton")))
             assertTrue(visibleThroughParents(field<View>(activity, "endpoint")))
             assertFalse(visibleThroughParents(field<View>(activity, "language")))
-            selectTheme(activity, AppAppearance.all.last().id)
-            assertTrue(visibleThroughParents(field<View>(activity, "endpoint")))
             showPage(activity, 0)
             assertTrue(visibleThroughParents(field<View>(activity, "saveButton")))
             assertTrue(visibleThroughParents(field<View>(activity, "language")))
@@ -93,12 +92,17 @@ class MainAppearanceTest {
         }
     }
 
-    @Test fun savedAppearanceSurvivesNewActivityAndKeepsScreenCaptureProtection() {
+    @Test fun oldSkinPreferenceOpensBlueWhiteInterfaceAndKeepsSavedSettings() {
         val app = RuntimeEnvironment.getApplication()
-        AppAppearance.save(app, AppAppearance.all.last().id)
+        app.getSharedPreferences("screen_translation_appearance", Context.MODE_PRIVATE)
+            .edit().putString("selected_theme", "midnight").commit()
+        val repository = SettingsRepository(app)
+        repository.save(AppSettings(targetLanguage = "English", translationMode = TranslationMode.AI))
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             val activity = controller.setup().get()
-            assertEquals(AppAppearance.all.last().id, AppAppearance.load(activity).id)
+            val shell = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+            assertEquals(AppAppearance.page, (shell.background as ColorDrawable).color)
+            assertEquals("English", collect(activity).targetLanguage)
             assertTrue(activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
             assertTrue(visibleThroughParents(field<View>(activity, "start")))
         }
@@ -106,8 +110,6 @@ class MainAppearanceTest {
 
     private fun collect(activity: MainActivity) = MainActivity::class.java.getDeclaredMethod("collectSettings")
         .apply { isAccessible = true }.invoke(activity) as AppSettings
-    private fun selectTheme(activity: MainActivity, id: String) = MainActivity::class.java
-        .getDeclaredMethod("applyAppearance", String::class.java).apply { isAccessible = true }.invoke(activity, id)
     private fun showPage(activity: MainActivity, page: Int) = MainActivity::class.java
         .getDeclaredMethod("showPage", Int::class.javaPrimitiveType).apply { isAccessible = true }.invoke(activity, page)
     @Suppress("UNCHECKED_CAST") private fun <T> field(activity: MainActivity, name: String): T =
