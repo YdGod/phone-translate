@@ -129,12 +129,11 @@ object TextSurfaceAnalyzer {
                 if (main) mainInk += component.pixels.size
             }
         }
-        // A known contour must never lead back to the old rectangular paint fallback.
-        // An empty safe area suppresses this overlay; its translation remains in the transcript.
+        // Flag surfaces where the overlay must use a local backing.
         fun unsafe(): TextSurface? = if (dangerousContour) TextSurface(Rect(), emptyList(), cleanupMode = "unsafe-contour") else null
         // A verified sentence may include several connected columns. If one of them
         // still joins an unclassified contour, do not erase only the easy columns and
-        // paint the whole sentence over the remainder. Preserve it for the transcript.
+        // leave the rest visible. Let the overlay cover the source as a unit.
         if (verifiedContourOverlap) return unsafe()
         if (mainInk < maxOf(3f, glyph * glyph * .06f)) return unsafe()
 
@@ -301,10 +300,16 @@ object TextSurfaceAnalyzer {
             selected.forEach { union(it.bounds) }
             inset(clearance, clearance)
         }
-        if (layoutSearch.isEmpty) return unsafe()
-        val layout = largestRectangle(allowed, width, roi, layoutSearch) ?: return unsafe()
-        if (layout.width() < minOf(glyph * .65f, body.width() * .5f) || layout.height() < minOf(glyph * .65f, body.height() * .5f) ||
-            layout.width().toLong() * layout.height() < body.width().toLong() * body.height() * .2) return unsafe()
+        val missedSourceInk = components.any { component ->
+            candidates[component.id] && body.contains(component.bounds) &&
+                component.pixels.any { !erase[it] && !occupied[it] }
+        }
+        val layout = if (layoutSearch.isEmpty) null else largestRectangle(allowed, width, roi, layoutSearch)
+        if (layout == null || layout.width() < minOf(glyph * .65f, body.width() * .5f) ||
+            layout.height() < minOf(glyph * .65f, body.height() * .5f) ||
+            layout.width().toLong() * layout.height() < body.width().toLong() * body.height() * .2) {
+            return TextSurface(Rect(), spans, cleanupMode = "local-pixel", requiresSourceBacking = missedSourceInk)
+        }
         if (block.verifiedMangaText) {
             // A verified caption on hair/clothes need not sit in a closed balloon.
             // Its extra layout space is strictly local, flat after precise cleanup,
@@ -318,12 +323,12 @@ object TextSurfaceAnalyzer {
             val caption = largestRectangle(captionAllowed, width, roi, captionSearch, body)
             val expanded = caption != null && caption.width().toLong() * caption.height() > layout.width().toLong() * layout.height() * 1.1
             return TextSurface(if (expanded) caption!! else layout, spans, layoutExpanded = expanded,
-                cleanupMode = if (expanded) "verified-local-caption" else "local-pixel")
+                cleanupMode = if (expanded) "verified-local-caption" else "local-pixel", requiresSourceBacking = missedSourceInk)
         }
         val expanded = BubbleInterior.find(bitmap, body, block.background, glyph, spans, neighbours)
         val useExpanded = expanded != null && expanded.width().toLong() * expanded.height() > layout.width().toLong() * layout.height() * 1.1
         return TextSurface(if (useExpanded) expanded!! else layout, spans, layoutExpanded = useExpanded,
-            cleanupMode = if (useExpanded) "closed-flat-bubble" else "local-pixel")
+            cleanupMode = if (useExpanded) "closed-flat-bubble" else "local-pixel", requiresSourceBacking = missedSourceInk)
     }
 
     private data class Component(val id: Int, val bounds: Rect, val pixels: IntArray, val touchesEdge: Boolean, val structural: Boolean)

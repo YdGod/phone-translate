@@ -11,6 +11,7 @@ import com.screentranslator.app.core.EraseSpan
 import com.screentranslator.app.core.RenderingStatus
 import com.screentranslator.app.core.ScreenText
 import com.screentranslator.app.core.TextSurface
+import com.screentranslator.app.core.TextSurfaceAnalyzer
 import com.screentranslator.app.core.WritingDirection
 import org.junit.Assert.*
 import org.junit.Test
@@ -84,6 +85,62 @@ class AlwaysDisplayFallbackTest {
         }
     }
 
+    @Test fun shortTranslationCoversTheWholeTallSourceEvenWhenItsPanelIsCapped() {
+        val bounds = Rect(120, 25, 154, 215)
+        val source = block("好。", bounds).copy(writingDirection = WritingDirection.VERTICAL,
+            surface = TextSurface(Rect(), emptyList(), cleanupMode = "complex-background"))
+        val decision = TranslatedTextBlock.prepareWithStatus(source, placement)
+        val prepared = assertCompleteVisible(source, decision)
+        assertTrue(prepared.height < bounds.height())
+        val image = Bitmap.createBitmap(320, 240, Bitmap.Config.ARGB_8888)
+        image.eraseColor(Color.CYAN)
+        try {
+            prepared.drawBackground(Canvas(image), Paint())
+            assertEquals(Color.WHITE, image.getPixel(121, 25))
+            assertEquals(Color.WHITE, image.getPixel(153, 214))
+            assertEquals(Color.CYAN, image.getPixel(119, 25))
+            assertEquals(Color.CYAN, image.getPixel(154, 214))
+        } finally { image.recycle() }
+    }
+
+    @Test fun adaptedPanelStillErasesSourceAnnotationsOutsideItsLayout() {
+        val bounds = Rect(120, 75, 154, 145)
+        val source = block("好。", bounds).copy(surface = TextSurface(Rect(),
+            listOf(EraseSpan(71, 155, 160, Color.YELLOW))))
+        val decision = TranslatedTextBlock.prepareWithStatus(source, placement)
+        val prepared = assertCompleteVisible(source, decision)
+        assertTrue(decision.usedOpaqueBacking)
+        val image = Bitmap.createBitmap(320, 240, Bitmap.Config.ARGB_8888)
+        image.eraseColor(Color.CYAN)
+        try {
+            prepared.drawBackground(Canvas(image), Paint())
+            assertEquals(Color.YELLOW, image.getPixel(157, 71))
+            assertEquals(Color.CYAN, image.getPixel(161, 71))
+        } finally { image.recycle() }
+    }
+
+    @Test fun incompletePixelMaskCoversRecognizedInkAcrossAContour() {
+        val source = block("改。", Rect(20, 30, 130, 150))
+        val image = Bitmap.createBitmap(320, 240, Bitmap.Config.ARGB_8888)
+        image.eraseColor(Color.WHITE)
+        try {
+            val canvas = Canvas(image)
+            val ink = Paint().apply { color = Color.BLACK }
+            canvas.drawRect(78f, 0f, 81f, 200f, ink)
+            canvas.drawRect(40f, 60f, 50f, 77f, ink)
+            canvas.drawRect(101f, 90f, 111f, 107f, ink)
+            val surface = requireNotNull(TextSurfaceAnalyzer.analyze(image, source))
+            assertFalse(surface.layoutBounds.isEmpty)
+            assertTrue(surface.requiresSourceBacking)
+            val prepared = requireNotNull(TranslatedTextBlock.prepare(source.copy(surface = surface), placement))
+            prepared.drawBackground(canvas, Paint())
+            assertEquals(Color.WHITE, image.getPixel(43, 65))
+            assertEquals(Color.WHITE, image.getPixel(105, 95))
+            assertEquals(Color.BLACK, image.getPixel(79, 25))
+            assertEquals(Color.BLACK, image.getPixel(79, 155))
+        } finally { image.recycle() }
+    }
+
     @Test fun narrowVerticalSourceCanAdaptWithoutTurningCjkGlyphsSideways() {
         val source = block("竖排区域虽然狭窄，也要完整显示这段翻译。", Rect(140, 45, 148, 80)).copy(
             writingDirection = WritingDirection.VERTICAL)
@@ -91,10 +148,9 @@ class AlwaysDisplayFallbackTest {
         val prepared = assertCompleteVisible(source, decision)
         assertEquals(RenderingStatus.DISPLAYED_ADAPTED, decision.status)
         assertEquals(0f, prepared.rotationDegrees, 0f)
-        prepared.verticalLayout?.let { vertical ->
-            assertEquals(source.translated, vertical.glyphs.joinToString("") { it.source })
-            assertTrue(vertical.glyphs.all { it.layout.paint.textScaleX == 1f })
-        } ?: assertTrue(decision.usedHorizontalFallback)
+        val vertical = requireNotNull(prepared.verticalLayout)
+        assertEquals(source.translated, vertical.glyphs.joinToString("") { it.source })
+        assertTrue(vertical.glyphs.all { it.layout.paint.textScaleX == 1f })
     }
 
     @Test fun fittingPreciseSurfaceStillUsesOnlyItsClassifiedSourceMask() {

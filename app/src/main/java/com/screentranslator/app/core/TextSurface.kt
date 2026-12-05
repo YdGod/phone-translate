@@ -15,4 +15,5 @@ data class TextSurface(
     val eraseSpans: List<EraseSpan>,
     val layoutExpanded: Boolean = false,
     val cleanupMode: String = "local",
+    val requiresSourceBacking: Boolean = false,
 )

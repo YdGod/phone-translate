@@ -114,15 +114,19 @@ class ReadableRenderingTest {
         } finally { image.recycle() }
     }
 
-    @Test fun verticalTextCanUseAnUprightHorizontalFallbackInTheSameSafeRegion() {
+    @Test fun shallowSafeRegionStillUsesTopToBottomAndRightToLeftForVerticalSource() {
         val safe = Rect(10, 10, 170, 40)
         val source = source("原文", "字形保持自然完整", Rect(10, 10, 34, 160), 24f).copy(
             writingDirection = WritingDirection.VERTICAL, surface = TextSurface(safe, emptyList()))
         val decision = TranslatedTextBlock.prepareWithStatus(source, CapturePlacement(1f, 0f, 0f))
-        assertEquals(RenderingStatus.DISPLAYED, decision.status)
-        assertTrue(decision.usedHorizontalFallback)
+        assertTrue(decision.status.isDisplayed)
+        assertFalse(decision.usedHorizontalFallback)
         val prepared = requireNotNull(decision.prepared)
-        assertNull(prepared.verticalLayout)
+        val vertical = requireNotNull(prepared.verticalLayout)
+        assertTrue(vertical.columnCount > 1)
+        val columns = vertical.glyphs.groupBy { it.column }.values.toList()
+        assertTrue(columns[0].first().x > columns[1].first().x)
+        assertTrue(columns.all { glyphs -> glyphs.zipWithNext().all { (a, b) -> a.y < b.y } })
         assertEquals(0f, prepared.rotationDegrees, 0f)
         assertEquals(source.translated, prepared.layout.text.toString())
         assertTrue(prepared.layout.paint.textSize >= decision.minimumGlyphHeightPx)

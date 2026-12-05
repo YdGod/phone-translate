@@ -58,6 +58,7 @@ class MainActivity : Activity() {
     private lateinit var language: Spinner
     private lateinit var region: Spinner
     private lateinit var automatic: Switch
+    private lateinit var blackPanel: Switch
     private lateinit var delay: SeekBar
     private lateinit var delayLabel: TextView
     private lateinit var connectionStatus: TextView
@@ -213,12 +214,7 @@ class MainActivity : Activity() {
         languageCard.addView(View(this).apply { setBackgroundColor(borderColor) },
             LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)).apply { topMargin = dp(14); bottomMargin = dp(8) })
         val automaticCard = languageCard
-        automatic = Switch(this).apply {
-            text = "停止滚动后自动翻译"; textSize = 15f; setTextColor(this@MainActivity.foreground)
-            minHeight = dp(48); setPadding(0, dp(5), dp(2), dp(5)); isChecked = settings.autoTranslate
-            thumbTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(accentText, secondary))
-            trackTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(if (appearance.isNeo) accent else appearance.border, appearance.surfaceAlt))
-        }
+        automatic = preferenceSwitch("停止滚动后自动翻译", settings.autoTranslate)
         automaticCard.addView(automatic, layout())
         automaticCard.addView(label("滑动时收起译文，停下后继续阅读。", 12f, secondary), layout(top = 3))
 
@@ -271,6 +267,13 @@ class MainActivity : Activity() {
         more.addView(label("更多设置", 22f, foreground, true), layout(top = 2, bottom = 16))
         val reading = card(more)
         sectionHeading(reading, "阅读偏好", bottom = 18)
+        blackPanel = preferenceSwitch("黑框嵌入", repository.blackPanelEmbedding).apply {
+            setOnCheckedChangeListener { _, enabled ->
+                if (enabled != repository.blackPanelEmbedding) repository.blackPanelEmbedding = enabled
+            }
+        }
+        reading.addView(blackPanel, layout())
+        reading.addView(label("用半透明黑底和白字显示译文。", 12f, secondary), layout(bottom = 14))
         region = spinner(reading, "翻译范围", listOf("整个应用画面", "画面中部", "画面下部"), regions.indexOf(settings.region))
         delayLabel = label("", 13f, secondary)
         reading.addView(delayLabel, layout(top = 3))
@@ -388,6 +391,14 @@ class MainActivity : Activity() {
 
     private fun sectionHeading(parent: LinearLayout, title: String, bottom: Int = 0) {
         parent.addView(label(title, 17f, foreground, true), layout(bottom = bottom))
+    }
+
+    private fun preferenceSwitch(title: String, checked: Boolean) = Switch(this).apply {
+        text = title; textSize = 15f; setTextColor(this@MainActivity.foreground)
+        minHeight = dp(48); setPadding(0, dp(5), dp(2), dp(5)); isChecked = checked
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        thumbTintList = android.content.res.ColorStateList(states, intArrayOf(accentText, secondary))
+        trackTintList = android.content.res.ColorStateList(states, intArrayOf(if (appearance.isNeo) accent else appearance.border, appearance.surfaceAlt))
     }
 
     private fun collectSettings() = AppSettings(
@@ -684,6 +695,7 @@ class MainActivity : Activity() {
         isSettingsVisible = true
         leavingForSystemUi = false
         BubbleService.hide(this)
+        blackPanel.isChecked = repository.blackPanelEmbedding
         // A floating-menu auto toggle may update preferences while this Activity is behind
         // the target app. Refresh pristine controls, but preserve an unsaved settings draft.
         if (collectSettings() == loadedSettings) {

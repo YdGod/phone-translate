@@ -11,6 +11,8 @@ internal data class OcrCandidate(val block: ScreenText, val script: String, val 
 
 /** Different script models also recognize Latin characters, so overlapping results are alternatives. */
 internal object OcrSelection {
+    private val isolatedS = Regex("(?<![\\p{sc=Latin}\\p{Nd}_./@'’-])[sｓ](?![\\p{sc=Latin}\\p{Nd}_./@'’-])")
+
     fun merge(candidates: List<OcrCandidate>): List<ScreenText> {
         val chosen = mutableListOf<ScreenText>()
         // Supplementary Han characters are surrogate pairs in UTF-16, not two letters.
@@ -18,8 +20,9 @@ internal object OcrSelection {
             candidate.block.text.codePoints().anyMatch { Character.isLetterOrDigit(it) }
         }
         val normalized = usable.associateWith { normalize(it.block.text) }
-        val ranked = usable.sortedByDescending { candidate ->
-            val agreeingScripts = usable.asSequence().filter { other ->
+        val comparable = usable.filterNot { hasCleanerJapaneseReading(it, usable, normalized) }
+        val ranked = comparable.sortedByDescending { candidate ->
+            val agreeingScripts = comparable.asSequence().filter { other ->
                 other.script != candidate.script && normalized[other] == normalized[candidate] && overlaps(other.block, candidate.block)
             }.map { it.script }.distinct().count()
             quality(candidate) + agreeingScripts * .45
@@ -43,6 +46,34 @@ internal object OcrSelection {
 
     private fun normalize(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFC)
         .filterNot(Char::isWhitespace).lowercase(Locale.ROOT)
+
+    private fun hasCleanerJapaneseReading(candidate: OcrCandidate, candidates: List<OcrCandidate>,
+                                          normalized: Map<OcrCandidate, String>): Boolean {
+        if (candidate.block.verifiedMangaText) return false
+        val text = candidate.block.text
+        val letter = isolatedS.find(text) ?: return false
+        val before = text.substring(0, letter.range.first).trimEnd()
+        val after = text.substring(letter.range.last + 1).trimStart()
+        if (before.isEmpty() || !VerticalTextRecovery.isCjk(before.codePointBefore(before.length))) return false
+        if (after.isNotEmpty() && !VerticalTextRecovery.isCjk(after.codePointAt(0)) && after.first() !in "。、！？｣」") return false
+        if (isolatedS.find(text, letter.range.last + 1) != null || text.codePoints().filter { codePoint ->
+                val script = Character.UnicodeScript.of(codePoint)
+                script == Character.UnicodeScript.HIRAGANA || script == Character.UnicodeScript.KATAKANA
+            }.limit(2).count() < 2) return false
+
+        // Require a second, similarly sized OCR reading with identical surrounding text.
+        // Otherwise the extra-character rule would reward the longer, noisier candidate.
+        val cleanText = normalize(text.removeRange(letter.range))
+        val source = candidate.block
+        return candidates.any { alternative ->
+            val block = alternative.block
+            val reliable = alternative.confidence >= maxOf(OcrScriptPriority.MIN_CONFIDENCE, candidate.confidence - .06f)
+            alternative.script == "japanese" && (reliable || block.verifiedMangaText) &&
+                normalized[alternative] == cleanText && overlaps(source, block) &&
+                intersectionArea(source, block) >= maxOf(source.geometry.width * source.geometry.height,
+                    block.geometry.width * block.geometry.height) * .85
+        }
+    }
 
     private fun containsAdditionalText(container: ScreenText, fragment: ScreenText): Boolean {
         val completeText = normalize(container.text)

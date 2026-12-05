@@ -14,6 +14,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.widget.Button
 import android.widget.ScrollView
 import com.screentranslator.app.core.ScreenText
+import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.ui.AppAppearance
 import org.junit.After
 import org.junit.Assert.*
@@ -125,6 +126,33 @@ class OverlayCaptureTest {
         val lp = bubble.layoutParams as WindowManager.LayoutParams
         assertTrue(lp.flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH != 0)
         assertTrue(lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL != 0)
+    }
+
+    @Test fun menuSwitchesTheDisplayedTranslationAndPersistsWithoutRequestingTranslation() {
+        val screen = layer.context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        overlay.show(listOf(ScreenText("Original label", Rect(110, 255, 310, 308),
+            Color.BLACK, Color.WHITE, 42f, translated = "原处显示译文")), screen.width(), screen.height())
+        val originalMode = renderLayer()
+        try {
+            bubble.performClick()
+            advanceFrames(100)
+            menuButton("切换为黑框嵌入").performClick()
+            advanceFrames(100)
+            assertTrue(SettingsRepository(service).blackPanelEmbedding)
+            val blackMode = renderLayer()
+            try { assertFalse(originalMode.sameAs(blackMode)) }
+            finally { blackMode.recycle() }
+
+            bubble.performClick()
+            advanceFrames(100)
+            menuButton("切换为原位嵌入").performClick()
+            advanceFrames(100)
+            assertFalse(SettingsRepository(service).blackPanelEmbedding)
+            val restored = renderLayer()
+            try { assertTrue(originalMode.sameAs(restored)) }
+            finally { restored.recycle() }
+            assertEquals(0, manualTranslations)
+        } finally { originalMode.recycle() }
     }
 
     @Test fun manualTranslationRestoresTheOverlayAfterViewingOriginalText() {

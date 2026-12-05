@@ -24,6 +24,7 @@ import android.widget.TextView
 import com.screentranslator.app.core.ScreenText
 import com.screentranslator.app.core.RenderingSummary
 import com.screentranslator.app.core.RenderingStatus
+import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.ui.AppAppearance
 import com.screentranslator.app.ui.StyleSurfaces
 import kotlin.math.abs
@@ -49,6 +50,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, null
     )
     private val wm = context.getSystemService(WindowManager::class.java)
+    private val settings = SettingsRepository(context)
     private val density = context.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
     private var appearance = AppAppearance.load(context)
@@ -167,7 +169,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
 
     fun show(items: List<ScreenText>, width: Int, height: Int) {
         blocks = items; sourceW = width; sourceH = height
-        if (!original) layer.show(items, width, height)
+        if (!original) layer.show(items, width, height, settings.blackPanelEmbedding)
     }
 
     fun clear() { blocks = emptyList(); layer.clear() }
@@ -176,7 +178,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     fun showTranslation() {
         if (!original) return
         original = false
-        layer.show(blocks, sourceW, sourceH)
+        layer.show(blocks, sourceW, sourceH, settings.blackPanelEmbedding)
         refreshBubbleLabel()
     }
 
@@ -193,9 +195,15 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         addButton(content, if (auto) "暂停自动翻译" else "开启自动翻译", highlight = appearance.isNeo) { closePanel(); callbacks.toggleAuto() }
         addButton(content, if (original) "显示译文" else "查看原文") {
             original = !original
-            if (original) layer.clear() else layer.show(blocks, sourceW, sourceH)
+            if (original) layer.clear() else layer.show(blocks, sourceW, sourceH, settings.blackPanelEmbedding)
             refreshBubbleLabel()
             closePanel()
+        }
+        val blackPanel = settings.blackPanelEmbedding
+        addButton(content, if (blackPanel) "切换为原位嵌入" else "切换为黑框嵌入") {
+            settings.blackPanelEmbedding = !blackPanel
+            closePanel()
+            if (!original) layer.show(blocks, sourceW, sourceH, !blackPanel)
         }
         addButton(content, "查看完整译文") { showTranscript() }
         divider(content)

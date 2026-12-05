@@ -15,6 +15,10 @@ class SettingsRepository(context: Context) {
     private val preferences = context.applicationContext
         .getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE)
 
+    var blackPanelEmbedding: Boolean
+        get() = preferences.getBoolean("black_panel_embedding", false)
+        set(enabled) { preferences.edit().putBoolean("black_panel_embedding", enabled).apply() }
+
     /** A missing/invalidated device key requires the user to enter their API key again. */
     var credentialReadFailed: Boolean = false
         private set

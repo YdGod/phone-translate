@@ -13,6 +13,8 @@ import android.os.LocaleList
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.View
 import android.view.WindowManager
 import android.view.WindowInsets
@@ -28,12 +30,14 @@ import com.screentranslator.app.core.RenderingSummary
 import kotlin.math.min
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.floor
 
 /** Places translated text in the original text's local (possibly rotated) rectangle. */
 class TranslationLayer(context: Context) : View(context) {
     private var blocks: List<ScreenText> = emptyList()
     private var sourceWidth = 1
     private var sourceHeight = 1
+    private var blackPanelEmbedding = false
     private var prepared: List<TranslatedTextBlock> = emptyList()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     var lastRenderingSummary: RenderingSummary = RenderingSummary()
@@ -42,8 +46,9 @@ class TranslationLayer(context: Context) : View(context) {
         private set
     var onRenderingSummaryChanged: ((RenderingSummary) -> Unit)? = null
 
-    fun show(items: List<ScreenText>, width: Int, height: Int) {
+    fun show(items: List<ScreenText>, width: Int, height: Int, blackPanel: Boolean = false) {
         blocks = items
+        blackPanelEmbedding = blackPanel
         sourceWidth = width.coerceAtLeast(1)
         sourceHeight = height.coerceAtLeast(1)
         prepare()
@@ -71,14 +76,22 @@ class TranslationLayer(context: Context) : View(context) {
         val insets = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars())
         val location = IntArray(2)
         getLocationOnScreen(location)
-        val placement = CapturePlacement.fit(
+        var placement = CapturePlacement.fit(
             sourceWidth, sourceHeight,
             RectF(0f, 0f, screen.width().toFloat(), screen.height().toFloat()),
             RectF(insets.left.toFloat(), insets.top.toFloat(),
                 (screen.width() - insets.right).toFloat(), (screen.height() - insets.bottom).toFloat()),
             location[0].toFloat(), location[1].toFloat()
         )
-        val decisions = blocks.map { TranslatedTextBlock.prepareWithStatus(it, placement) }
+        val panelFontSize = if (blackPanelEmbedding) {
+            val safeInsets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            placement = placement.copy(viewport = RectF(safeInsets.left - location[0].toFloat(),
+                safeInsets.top - location[1].toFloat(), screen.width() - safeInsets.right - location[0].toFloat(),
+                screen.height() - safeInsets.bottom - location[1].toFloat()))
+            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics)
+        } else null
+        val decisions = blocks.map { TranslatedTextBlock.prepareWithStatus(it, placement, panelFontSize) }
         prepared = decisions.mapNotNull { it.prepared }
         updateRenderingStatuses(decisions.map { it.status })
     }
@@ -97,7 +110,8 @@ class TranslationLayer(context: Context) : View(context) {
         super.onDraw(canvas)
         // An annotation mask can extend into a neighbor's layout. Finish every
         // source cleanup before drawing any target text, regardless of block order.
-        prepared.forEach { it.drawBackground(canvas, paint) }
+        prepared.forEach { it.drawSourceCleanup(canvas, paint) }
+        prepared.forEach { it.drawPanel(canvas, paint) }
         prepared.forEach { it.drawInk(canvas) }
     }
 }
@@ -148,7 +162,11 @@ internal data class TranslatedTextBlock(
     val textOffsetX: Float,
     val textOffsetY: Float,
     val preciseMask: PositionedEraseMask? = null,
-    val verticalLayout: VerticalTextLayout? = null
+    val verticalLayout: VerticalTextLayout? = null,
+    val sourceBacking: RectF? = null,
+    val drawLayoutBacking: Boolean = preciseMask == null,
+    val panelColor: Int? = null,
+    val panelCornerRadius: Float = 0f,
 ) {
     fun draw(canvas: Canvas, paint: Paint) {
         drawBackground(canvas, paint)
@@ -156,26 +174,46 @@ internal data class TranslatedTextBlock(
     }
 
     fun drawBackground(canvas: Canvas, paint: Paint) {
+        drawSourceCleanup(canvas, paint)
+        drawPanel(canvas, paint)
+    }
+
+    fun drawSourceCleanup(canvas: Canvas, paint: Paint) {
         // Source annotations can be outside the new text box. Restore only their
         // classified pixels before applying the narrower translation layout clip.
         // A transparent background remains the supported ink-only measurement mode.
         if (Color.alpha(background) == 0) return
-        if (preciseMask != null) {
-            preciseMask.draw(canvas, paint)
-            return
+        preciseMask?.draw(canvas, paint)
+        val bounds = sourceBacking ?: return
+        val originalColor = paint.color
+        val originalStyle = paint.style
+        val originalAntiAlias = paint.isAntiAlias
+        try {
+            paint.color = background or 0xff000000.toInt()
+            paint.style = Paint.Style.FILL
+            paint.isAntiAlias = false
+            canvas.drawRect(bounds, paint)
+        } finally {
+            paint.color = originalColor
+            paint.style = originalStyle
+            paint.isAntiAlias = originalAntiAlias
         }
+    }
+
+    fun drawPanel(canvas: Canvas, paint: Paint) {
+        val color = panelColor ?: (background or 0xff000000.toInt())
+        if (!drawLayoutBacking || (panelColor == null && Color.alpha(background) == 0)) return
         val checkpoint = canvas.save()
         val originalColor = paint.color
         val originalStyle = paint.style
         try {
+            paint.color = color
+            paint.style = Paint.Style.FILL
             canvas.translate(centerX, centerY)
             canvas.rotate(rotationDegrees)
             canvas.translate(-width / 2, -height / 2)
-            paint.color = background
-            paint.style = Paint.Style.FILL
-            // Legacy geometry remains useful for rotated labels and callers without
-            // source-image analysis. A precise surface never paints this rectangle.
-            canvas.drawRect(-maskMargin, -maskMargin, width + maskMargin, height + maskMargin, paint)
+            canvas.drawRoundRect(-maskMargin, -maskMargin, width + maskMargin, height + maskMargin,
+                panelCornerRadius, panelCornerRadius, paint)
         } finally {
             paint.color = originalColor
             paint.style = originalStyle
@@ -205,7 +243,7 @@ internal data class TranslatedTextBlock(
         fun prepare(block: ScreenText, placement: CapturePlacement): TranslatedTextBlock? =
             prepareWithStatus(block, placement).prepared
 
-        fun prepareWithStatus(block: ScreenText, placement: CapturePlacement): RenderDecision {
+        fun prepareWithStatus(block: ScreenText, placement: CapturePlacement, panelFontSize: Float? = null): RenderDecision {
             if (block.translated.isBlank()) return RenderDecision(null, RenderingStatus.NO_TRANSLATION)
             if (TranslationTextPolicy.isUnchanged(block)) return RenderDecision(null, RenderingStatus.UNCHANGED)
             if (!placement.scale.isFinite() || placement.scale <= 0f || !placement.offsetX.isFinite() || !placement.offsetY.isFinite())
@@ -221,6 +259,20 @@ internal data class TranslatedTextBlock(
                 geometry.centerY.isFinite() && geometry.rotationDegrees.isFinite()
             val sourceGeometry = (if (verticalSource) TextGeometry.fromBounds(block.bounds) else block.geometry)
                 .takeIf(::valid) ?: TextGeometry.fromBounds(block.bounds).takeIf(::valid)
+            val sourceBacking = block.bounds.takeUnless { it.isEmpty }?.let { bounds ->
+                RectF(
+                    floor(placement.offsetX + bounds.left * placement.scale),
+                    floor(placement.offsetY + bounds.top * placement.scale),
+                    ceil(placement.offsetX + bounds.right * placement.scale),
+                    ceil(placement.offsetY + bounds.bottom * placement.scale),
+                ).takeIf { rect -> rect.left.isFinite() && rect.top.isFinite() && rect.right.isFinite() && rect.bottom.isFinite() &&
+                    (placement.viewport?.let { rect.intersect(it) } ?: true) }
+            }
+            val preciseMask = surface?.let { PositionedEraseMask(it.eraseSpans, placement) }
+            if (panelFontSize != null) {
+                return BlackPanelLayout.prepare(block, placement, sourceGeometry, sourceBacking, preciseMask,
+                    surface?.requiresSourceBacking == true, panelFontSize)
+            }
             val analyzedGeometry = surface?.layoutBounds?.takeUnless { it.isEmpty }?.let(TextGeometry::fromBounds)?.takeIf(::valid)
             val geometry = analyzedGeometry ?: sourceGeometry ?: return RenderDecision(null, RenderingStatus.INVALID_GEOMETRY)
             val width = geometry.width * placement.scale
@@ -251,37 +303,27 @@ internal data class TranslatedTextBlock(
                     if (verticalSource || reflowed) 1 else block.lineCount, block.targetLanguageTag, floor)
                 val text = forceText ?: block.translated
                 val reflow = if (reflowAllowed && forceText == null) softReflow else null
-                var verticalLayout = if (useVertical) vertical(text) else null
-                val forcedReflow = forceText != null && forceText != block.translated
-                var verticalReflow = forcedReflow
-                if (verticalLayout == null && useVertical && reflow != null) {
-                    verticalLayout = vertical(reflow)
-                    verticalReflow = verticalLayout != null
+                var reflowed = text != block.translated
+                val verticalLayout = if (useVertical) {
+                    vertical(text) ?: reflow?.let { vertical(it)?.also { reflowed = true } } ?: return null
+                } else null
+                val paragraph = if (useVertical) null else {
+                    horizontal(text, reflowed) ?: reflow?.let { horizontal(it, true)?.also { reflowed = true } } ?: return null
                 }
-                var paragraph = if (verticalLayout == null || adapted) horizontal(text, forcedReflow) else null
-                var horizontalReflow = forcedReflow
-                if (paragraph == null && (verticalLayout == null || adapted) && reflow != null) {
-                    paragraph = horizontal(reflow, true)
-                    horizontalReflow = paragraph != null
-                }
-                if (verticalLayout == null && paragraph == null) return null
-                // Once a layout needs adaptation, prefer substantially larger upright
-                // horizontal text over preserving tiny vertical columns at all costs.
-                if (adapted && verticalLayout != null && paragraph != null &&
-                    paragraph.layout.paint.textSize > verticalLayout.layout.paint.textSize * 1.12f) {
-                    verticalLayout = null
-                } else if (verticalLayout != null) paragraph = null
-                val reflowed = if (verticalLayout != null) verticalReflow else horizontalReflow
+                // The fitting rectangle can be smaller or shifted at the viewport edge.
+                // Retain any known source spans and cover the OCR box when erasure is uncertain.
+                val coverSource = surface?.requiresSourceBacking == true ||
+                    (backing && surface?.eraseSpans.isNullOrEmpty()) || (surface == null && abs(angle) < .5f)
                 val prepared = TranslatedTextBlock(cx, cy, w, h, angle, block.background,
                     if (backing || surface != null) 0f else placement.scale.coerceIn(.5f, 2f),
                     verticalLayout?.layout ?: paragraph!!.layout,
                     verticalLayout?.inkBounds ?: paragraph!!.inkBounds,
                     paragraph?.offsetX ?: 0f, paragraph?.offsetY ?: 0f,
-                    if (backing) null else surface?.let { PositionedEraseMask(it.eraseSpans.toList(), placement) },
-                    verticalLayout)
+                    preciseMask, verticalLayout, sourceBacking?.takeIf { coverSource },
+                    drawLayoutBacking = backing || preciseMask == null)
                 return RenderDecision(prepared,
                     if (adapted) RenderingStatus.DISPLAYED_ADAPTED else RenderingStatus.DISPLAYED,
-                    floor, prepared.layout.paint.textSize, useVertical && verticalLayout == null, reflowed,
+                    floor, prepared.layout.paint.textSize, verticalSource && !useVertical, reflowed,
                     expanded, backing)
             }
 
@@ -497,7 +539,8 @@ internal object TranslationTextFitter {
 
     private fun createLayout(text: String, paint: TextPaint, width: Int, alignment: TextAlignment,
                              breakStrategy: Int = LineBreaker.BREAK_STRATEGY_HIGH_QUALITY,
-                             profile: TextLayoutProfile = TextLayoutPolicy.profile(text, "")): StaticLayout {
+                             profile: TextLayoutProfile = TextLayoutPolicy.profile(text, ""),
+                             maxLines: Int? = null): StaticLayout {
         paint.textLocales = LocaleList(profile.locale)
         val styled = profile.alignedText(text, alignment)
         return StaticLayout.Builder.obtain(styled, 0, styled.length, paint, width)
@@ -508,7 +551,14 @@ internal object TranslationTextFitter {
             .setBreakStrategy(breakStrategy)
             .setLineBreakConfig(profile.lineBreakConfig)
             .setHyphenationFrequency(profile.hyphenation)
+            .apply { maxLines?.let { setMaxLines(it).setEllipsize(TextUtils.TruncateAt.END) } }
             .build()
+    }
+
+    fun panelParagraph(text: String, profile: TextLayoutProfile, width: Int, size: Float, maxLines: Int? = null): StaticLayout {
+        val leadingSide = if (profile.direction.isRtl(text, 0, text.length)) TextAlignment.END else TextAlignment.START
+        return createLayout(text, naturalPaint(size, Color.WHITE, profile), width, leadingSide,
+            LineBreaker.BREAK_STRATEGY_HIGH_QUALITY, profile, maxLines)
     }
 
     fun fit(text: String, width: Float, height: Float, foreground: Int,

@@ -12,6 +12,26 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class UnicodeOcrPolicyTest {
+    @Test fun matchingJapaneseReadingWinsOverAnExtraIsolatedS() {
+        for (text in listOf("きょうはs雨だね", "きょうは雨だねｓ")) {
+            val clean = block("きょうは雨だね")
+            val noisy = clean.copy(text = text)
+            val readings = listOf(OcrCandidate(noisy, "japanese", .93f), OcrCandidate(clean, "japanese", .89f))
+
+            assertEquals(listOf(noisy), OcrSelection.merge(readings.take(1)))
+            assertEquals(listOf(clean), OcrSelection.merge(readings))
+        }
+    }
+
+    @Test fun latinUnitsAndLabelsKeepTheirSWhenAnotherModelMissesIt() {
+        for ((original, shorter) in listOf("あと5sでおわり" to "あと5でおわり", "sモードにする" to "モードにする")) {
+            val source = block(original)
+            val incomplete = source.copy(text = shorter)
+            val readings = listOf(OcrCandidate(source, "japanese", .95f), OcrCandidate(incomplete, "japanese", .91f))
+            assertEquals(listOf(source), OcrSelection.merge(readings))
+        }
+    }
+
     @Test fun strayHangulDoesNotOutrankAgreedEnglishComicParagraph() {
         val text = "(OH! OH: YOU\nARE ONLY PAPER\nYou ARE ONLY\nCARD BOARD AND\nTINSEL! cUPID!\nCUPID! CUPID!"
         val original = block(text)

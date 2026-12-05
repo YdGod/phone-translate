@@ -30,15 +30,14 @@ class VerticalTextLayoutTest {
         val source = source(text, Rect(329, 194, 379, 339)).copy(lineHeight = 25.5f,
             surface = TextSurface(safe, emptyList()))
         val decision = TranslatedTextBlock.prepareWithStatus(source, CapturePlacement(1f, 0f, 0f))
-        assertEquals("This real speech region must still display the complete readable dialogue", RenderingStatus.DISPLAYED, decision.status)
+        assertTrue("This real speech region must still display the complete readable dialogue", decision.status.isDisplayed)
         val prepared = requireNotNull(assertDisplayedComplete(source))
         assertTrue("A normal 45x141 dialogue must not collapse to a nominal tiny size", prepared.layout.paint.textSize >= 12f)
         assertEquals(text, prepared.layout.text.toString())
-        prepared.verticalLayout?.let { vertical ->
-            assertEquals(text, vertical.glyphs.joinToString("") { it.source })
-            assertTrue(vertical.glyphs.all { it.inkBounds.left >= 0f && it.inkBounds.top >= 0f &&
-                it.inkBounds.right <= 45f && it.inkBounds.bottom <= 141f })
-        } ?: assertTrue("Any alternative must be the explicit upright fallback", decision.usedHorizontalFallback)
+        val vertical = requireNotNull(prepared.verticalLayout)
+        assertEquals(text, vertical.glyphs.joinToString("") { it.source })
+        assertTrue(vertical.glyphs.all { it.inkBounds.left >= 0f && it.inkBounds.top >= 0f &&
+            it.inkBounds.right <= 45f && it.inkBounds.bottom <= 141f })
         assertEquals(0f, prepared.rotationDegrees, 0f)
         val rendered = Bitmap.createBitmap(389, 585, Bitmap.Config.ARGB_8888)
         try {

@@ -65,7 +65,7 @@ internal class VerticalTextLayout private constructor(
 
         fun supports(text: String, targetLanguageTag: String): Boolean {
             val language = Locale.forLanguageTag(targetLanguageTag).language
-            if (language.isNotEmpty() && language !in setOf("zh", "ja", "ko")) return false
+            if (language.isNotEmpty()) return language in setOf("zh", "ja", "ko")
             return text.codePoints().anyMatch { codePoint ->
                 Character.UnicodeScript.of(codePoint) in setOf(Character.UnicodeScript.HAN,
                     Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA, Character.UnicodeScript.HANGUL)
