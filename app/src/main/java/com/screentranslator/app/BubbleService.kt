@@ -206,7 +206,7 @@ class BubbleService : Service() {
         manager.addView(view, params)
     }
 
-    private fun showMenu(choosingCaptureApp: Boolean = false) {
+    private fun showMenu() {
         if (destroyed) return
         try {
             if (!Settings.canDrawOverlays(this)) { stopSelf(); return }
@@ -221,7 +221,7 @@ class BubbleService : Service() {
             }
             val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
             header.addView(TextView(context).apply {
-                text = if (choosingCaptureApp) "选择翻译应用" else "随屏翻"
+                text = "随屏翻"
                 textSize = 22f
                 setTextColor(theme.foreground)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -246,17 +246,7 @@ class BubbleService : Service() {
             }
             voiceMenuStatus = status.takeIf { voiceRunning }
             content.addView(status, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-            if (choosingCaptureApp) {
-                val apps = CaptureAppPicker.apps(context)
-                if (apps.isEmpty()) status.text = "没有可选的可启动应用"
-                for (app in apps) {
-                    addButton(content, app.label, primary = app.packageName == settings.captureAppPackage) {
-                        settings.captureAppPackage = app.packageName
-                        openMain(requestCapture = true)
-                    }
-                }
-                addButton(content, "返回", quiet = true) { closeMenu(); showMenu() }
-            } else if (voiceRunning) {
+            if (voiceRunning) {
                 addButton(content, "返回屏幕翻译", primary = true) { openMain(requestCapture = true) }
                 addButton(content, "语音设置") { openVoiceSetup(startImmediately = false) }
                 addButton(content, "结束语音翻译", destructive = true) {
@@ -266,7 +256,7 @@ class BubbleService : Service() {
             } else {
                 addButton(content, "开启翻译", primary = true) { openMain(requestCapture = true) }
                 addButton(content, "语音翻译") { openVoiceSetup(startImmediately = true) }
-                addButton(content, "应用模式 · 选择应用并开启") { closeMenu(); showMenu(choosingCaptureApp = true) }
+                addButton(content, "应用模式 · 选择应用并开启") { openMain(requestCapture = true, appCapture = true) }
                 if (settings.captureAppPackage != null) addButton(content, "切换全屏模式") {
                     settings.captureAppPackage = null
                     closeMenu()
@@ -279,14 +269,12 @@ class BubbleService : Service() {
                     showMenu()
                 }
             }
-            if (!choosingCaptureApp) {
-                addButton(content, "打开设置") { openMain(requestCapture = false) }
-                content.addView(View(context).apply { setBackgroundColor(theme.border) },
-                    LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)).apply { topMargin = dp(14); bottomMargin = dp(5) })
-                addButton(content, "关闭悬浮球", quiet = true, destructive = true) {
-                    getSharedPreferences(FLOW_PREFERENCES, MODE_PRIVATE).edit().putBoolean(ENABLED_KEY, false).apply()
-                    stopSelf()
-                }
+            addButton(content, "打开设置") { openMain(requestCapture = false) }
+            content.addView(View(context).apply { setBackgroundColor(theme.border) },
+                LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)).apply { topMargin = dp(14); bottomMargin = dp(5) })
+            addButton(content, "关闭悬浮球", quiet = true, destructive = true) {
+                getSharedPreferences(FLOW_PREFERENCES, MODE_PRIVATE).edit().putBoolean(ENABLED_KEY, false).apply()
+                stopSelf()
             }
             addButton(content, "收起", quiet = true) { closeMenu() }
             val bounds = usableBounds()
@@ -367,11 +355,11 @@ class BubbleService : Service() {
         bubble?.visibility = View.VISIBLE
     }
 
-    private fun openMain(requestCapture: Boolean) {
+    private fun openMain(requestCapture: Boolean, appCapture: Boolean = false) {
         closeMenu()
         try {
             val intent = settingsIntent()
-            if (requestCapture) intent.action = MainActivity.ACTION_REQUEST_CAPTURE
+            if (requestCapture) intent.action = if (appCapture) MainActivity.ACTION_REQUEST_APP_CAPTURE else MainActivity.ACTION_REQUEST_CAPTURE
             startActivity(intent)
         } catch (error: Exception) {
             Log.w(TAG, "Could not open settings from standby bubble", error)

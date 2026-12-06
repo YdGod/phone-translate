@@ -11,6 +11,28 @@ internal val captureRegionPresets = mapOf(
 internal fun captureRegionLabel(region: String): String = captureRegionPresets[region]
     ?: if (NormalizedCaptureRegion.decode(region) != null) "自定义区域" else captureRegionPresets.getValue("full")
 
+internal const val WORK_BACKGROUND_LIMIT = 500
+
+private val backgroundGrapheme = Regex("\\X")
+
+/** Count Unicode code points, but preserve the full grapheme at a truncation boundary. */
+internal fun limitWorkBackground(text: String, maxCharacters: Int = WORK_BACKGROUND_LIMIT): String {
+    if (maxCharacters <= 0) return ""
+    if (text.codePointCount(0, text.length) <= maxCharacters) return text
+    var end = 0
+    var remaining = maxCharacters
+    for (match in backgroundGrapheme.findAll(text)) {
+        val next = match.range.last + 1
+        val length = text.codePointCount(end, next)
+        if (length > remaining) break
+        end = next
+        remaining -= length
+    }
+    return text.substring(0, end)
+}
+
+internal fun normalizeWorkBackground(text: String): String = limitWorkBackground(text.trim())
+
 enum class TranslationMode(val label: String) {
     AI("AI 翻译"), FIREFOX("轻量离线 · Firefox"), HUNYUAN("直译离线 · 混元");
 
@@ -37,6 +59,7 @@ data class AppSettings(
     val region: String = "full",
     val translationMode: TranslationMode = TranslationMode.FIREFOX,
     val captureAppPackage: String? = null,
+    val workBackground: String = "",
 ) {
     val requiresApiCredentials: Boolean get() = translationMode == TranslationMode.AI
 

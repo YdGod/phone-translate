@@ -1,12 +1,12 @@
 package com.screentranslator.app
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ActivityInfo
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageInfo
-import android.content.pm.ResolveInfo
 import android.graphics.drawable.ColorDrawable
+import android.media.projection.MediaProjectionManager
+import android.os.Looper
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -28,7 +28,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowActivity.IntentForResult
 import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowSettings
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -100,53 +102,65 @@ class MainAppearanceTest {
         }
     }
 
-    @Test fun selectingAnAppAndReturningToFullScreenKeepsTheSavedCrop() {
+    @Test fun choosingFullScreenKeepsTheSavedCropWithoutOpeningASystemPicker() {
         val app = RuntimeEnvironment.getApplication()
         val packageName = "com.example.mangareader"
-        val appLabel = "漫画测试应用"
-        val manager = shadowOf(app.packageManager)
-        val appInfo = ApplicationInfo().apply { this.packageName = packageName; nonLocalizedLabel = appLabel }
-        manager.installPackage(PackageInfo().apply { this.packageName = packageName; applicationInfo = appInfo })
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        manager.addResolveInfoForIntent(launcher, ResolveInfo().apply {
-            activityInfo = ActivityInfo().apply {
-                this.packageName = packageName
-                name = "$packageName.ReaderActivity"
-                applicationInfo = appInfo
-            }
-        })
         val repository = SettingsRepository(app)
         val crop = NormalizedCaptureRegion(.16f, .18f, .82f, .79f).encode()
         repository.captureRegion = crop
+        repository.captureAppPackage = packageName
 
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             val activity = controller.setup().get()
-            showPage(activity, 2)
-            val picker = field<Button>(activity, "captureAppButton")
-            assertEquals("全屏模式", picker.text.toString())
-            picker.performClick()
-            val dialog = ShadowAlertDialog.getLatestAlertDialog()
-            val adapter = dialog.listView.adapter
-            val index = (0 until adapter.count).single { adapter.getItem(it).toString() == "应用模式 · $appLabel" }
-            shadowOf(dialog).clickOnItem(index)
-            assertEquals("应用模式 · $appLabel", picker.text.toString())
-            assertEquals(packageName, collect(activity).captureAppPackage)
-            repository.save(collect(activity))
-            assertEquals(packageName, repository.load().captureAppPackage)
-            assertEquals(crop, repository.captureRegion)
-        }
-
-        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
-            val activity = controller.setup().get()
-            showPage(activity, 2)
-            val picker = field<Button>(activity, "captureAppButton")
-            assertEquals("应用模式 · $appLabel", picker.text.toString())
+            buttons(activity).single { it.contentDescription == "更多页面" }.performClick()
+            val picker = buttons(activity).single { it.text.toString() == "应用模式 · $packageName" }
             picker.performClick()
             shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(0)
             assertEquals("全屏模式", picker.text.toString())
+            assertNull(shadowOf(activity).nextStartedActivityForResult)
             repository.save(collect(activity))
             assertNull(repository.load().captureAppPackage)
             assertEquals(crop, repository.captureRegion)
+        }
+    }
+
+    @Test @Suppress("DEPRECATION") fun cancellingTheSystemAppPickerKeepsTheSavedTargetAndDoesNotStartCapture() = withCapturePermissions {
+        val app = RuntimeEnvironment.getApplication()
+        val repository = SettingsRepository(app)
+        repository.captureAppPackage = "example.previous"
+        val intent = Intent(app, MainActivity::class.java).setAction(MainActivity.ACTION_REQUEST_APP_CAPTURE)
+        Robolectric.buildActivity(MainActivity::class.java, intent).use { controller ->
+            val activity = controller.setup().get()
+            val picker = awaitCapturePicker(activity)
+            assertEquals("example.previous", repository.captureAppPackage)
+            shadowOf(activity).receiveResult(picker.intent, Activity.RESULT_CANCELED, null)
+            assertEquals("example.previous", repository.captureAppPackage)
+            assertTrue(shadowOf(activity).allStartedServices.isEmpty())
+        }
+    }
+
+    @Test @Suppress("DEPRECATION") fun restartingAppModeUsesTheSystemGrantEvenIfTheSetupActivityLostFocus() = withCapturePermissions {
+        val app = RuntimeEnvironment.getApplication()
+        val repository = SettingsRepository(app)
+        repository.captureAppPackage = "example.previous"
+        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+            val activity = controller.setup().get()
+            buttons(activity).single { it.text.toString() == "开始屏幕翻译" }.performClick()
+            val picker = awaitCapturePicker(activity)
+            val pickerPackage = picker.intent.resolveActivity(activity.packageManager)?.packageName ?: picker.intent.component?.packageName
+            controller.pause().stop()
+            assertFalse(MainActivity.isSettingsVisible)
+
+            val grant = Intent("example.media.projection.grant")
+            shadowOf(activity).receiveResult(picker.intent, Activity.RESULT_OK, grant)
+
+            val started = shadowOf(activity).allStartedServices.single()
+            assertEquals(TranslationService::class.java.name, started.component?.className)
+            assertEquals(TranslationService.ACTION_START_APP, started.action)
+            assertEquals(grant.action,
+                started.getParcelableExtra(TranslationService.EXTRA_APP_CAPTURE_RESULT, Intent::class.java)?.action)
+            assertEquals(pickerPackage, started.getStringExtra(TranslationService.EXTRA_APP_PICKER_PACKAGE))
+            assertEquals("example.previous", repository.captureAppPackage)
         }
     }
 
@@ -170,6 +184,44 @@ class MainAppearanceTest {
         .apply { isAccessible = true }.invoke(activity) as AppSettings
     private fun showPage(activity: MainActivity, page: Int) = MainActivity::class.java
         .getDeclaredMethod("showPage", Int::class.javaPrimitiveType).apply { isAccessible = true }.invoke(activity, page)
+
+    private fun buttons(activity: Activity) = descendants(activity.window.decorView).filterIsInstance<Button>()
+
+    private fun descendants(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))
+    }
+
+    private fun awaitCapturePicker(activity: MainActivity): IntentForResult {
+        val deadline = System.nanoTime() + 3_000_000_000L
+        do {
+            shadowOf(Looper.getMainLooper()).idle()
+            shadowOf(activity).nextStartedActivityForResult?.let { actual ->
+                val expected = activity.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent()
+                assertEquals(expected.component, actual.intent.component)
+                return actual
+            }
+            // SettingsRepository commits on Dispatchers.IO before the picker is launched.
+            Thread.sleep(5)
+        } while (System.nanoTime() < deadline)
+        throw AssertionError("Expected the system app-capture picker")
+    }
+
+    private fun withCapturePermissions(block: () -> Unit) {
+        val app = RuntimeEnvironment.getApplication()
+        val previous = Settings.canDrawOverlays(app)
+        ShadowSettings.setCanDrawOverlays(true)
+        app.getSharedPreferences("app_flow", Context.MODE_PRIVATE).edit().putBoolean("notification_requested", true).commit()
+        val service = Robolectric.buildService(ScreenAccessService::class.java).create()
+        try {
+            ScreenAccessService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service.get())
+            block()
+        } finally {
+            service.destroy()
+            ShadowSettings.setCanDrawOverlays(previous)
+        }
+    }
+
     @Suppress("UNCHECKED_CAST") private fun <T> field(activity: MainActivity, name: String): T =
         MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.get(activity) as T
     private fun visibleThroughParents(view: View): Boolean {

@@ -38,6 +38,8 @@ class AccessibleCaptureSession internal constructor(
     private val selectedApp: () -> String? = { null },
     private val mayCaptureDisplay: () -> Boolean = { true },
     private val hideForDisplayCapture: (Boolean) -> Unit = {},
+    private val captureProjected: (((Result<Bitmap>) -> Unit) -> Unit)? = null,
+    private val observeForegroundApp: (String?) -> Unit = {},
 ) {
     constructor(service: ScreenAccessService, onFrame: (Bitmap) -> Unit, onSourceChanged: () -> Unit,
                 onUnavailable: (String) -> Unit, onDisconnected: () -> Unit,
@@ -46,11 +48,14 @@ class AccessibleCaptureSession internal constructor(
                 onFrameOcclusion: (List<Rect>) -> Unit = {},
                 selectedApp: () -> String? = { null },
                 mayCaptureDisplay: () -> Boolean = { true },
-                hideForDisplayCapture: (Boolean) -> Unit = {}) :
+                hideForDisplayCapture: (Boolean) -> Unit = {},
+                captureProjected: (((Result<Bitmap>) -> Unit) -> Unit)? = null,
+                observeForegroundApp: (String?) -> Unit = {}) :
         this(AccessibilityWindowSource(service), onFrame, onSourceChanged, onUnavailable, onDisconnected,
             shouldInvalidateOnTargetScroll = shouldInvalidateOnTargetScroll, onOcclusionChanged = onOcclusionChanged,
             onFrameOcclusion = onFrameOcclusion, selectedApp = selectedApp, mayCaptureDisplay = mayCaptureDisplay,
-            hideForDisplayCapture = hideForDisplayCapture)
+            hideForDisplayCapture = hideForDisplayCapture, captureProjected = captureProjected,
+            observeForegroundApp = observeForegroundApp)
 
     private var started = false
     private var closed = false
@@ -112,11 +117,11 @@ class AccessibleCaptureSession internal constructor(
             return null
         }
         if (source.settingsVisible || source.locked) {
+            observeForegroundApp(null)
             updateTarget(null)
             unavailable(if (source.settingsVisible) "设置界面暂停识别 · 请返回目标应用" else "屏幕已锁定，解锁后继续翻译")
             return null
         }
-        val scope = selectedApp()
         val content = runCatching { source.contentBounds(display) }.getOrElse { Rect(display) }
         val resolution = runCatching {
             val windows = source.windows()
@@ -127,14 +132,17 @@ class AccessibleCaptureSession internal constructor(
         }.getOrDefault(CaptureWindowSelection.Unavailable.NO_WINDOW)
         val selection = resolution as? CaptureWindowSelection.Selection
         val window = selection?.target
+        observeForegroundApp(window?.takeIf { it.active || it.focused || it.id == source.activeWindowId }?.packageName)
+        val scope = selectedApp()
         val eligible = when {
             window != null -> window.packageName != source.ownPackage || source.ownPackage == null
             else -> scope == null && source.supportsDisplayCapture && resolution == CaptureWindowSelection.Unavailable.NO_WINDOW
-        } && (scope == null || window?.packageName == scope)
+        } && (scope == null || window?.packageName == scope) && (captureProjected == null || !scope.isNullOrEmpty())
         if (!eligible) {
             updateTarget(null)
             unavailable(when {
                 resolution == CaptureWindowSelection.Unavailable.OBSCURED -> "页面被键盘或其他窗口遮挡 · 移开后继续"
+                scope == "" -> "正在定位所选应用"
                 scope != null -> "应用模式已暂停 · 返回选定应用后继续"
                 else -> "正在等待可读取的画面"
             })
@@ -259,7 +267,24 @@ class AccessibleCaptureSession internal constructor(
             } finally { bitmap.recycle() }
         }
         if (!displayCapture) {
-            source.capture(requireNotNull(chosen.window).id, receive)
+            val windowId = requireNotNull(chosen.window).id
+            val projected = captureProjected
+            if (projected == null) source.capture(windowId, receive)
+            else projected { result ->
+                val bitmap = result.getOrNull()
+                // On Android 34/35 an app cannot tell an edge-to-edge app projection
+                // from a display projection of the same size. Use only that window's pixels.
+                val displaySized = bitmap != null && (
+                    (bitmap.width == chosen.display.width() && bitmap.height == chosen.display.height()) ||
+                        (bitmap.width == chosen.display.height() && bitmap.height == chosen.display.width())
+                    )
+                if (bitmap != null && displaySized) {
+                    bitmap.recycle()
+                    if (!closed && pending == requestId && inspectTarget().sameSourceAs(chosen) && generation == requestedGeneration) {
+                        source.capture(windowId, receive)
+                    } else receive(Result.failure(CaptureFailure("应用窗口已切换")))
+                } else receive(result)
+            }
             return
         }
         displayHidden = true

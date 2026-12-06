@@ -46,7 +46,10 @@ class AccessibleCaptureSessionTest {
         startSession()
     }
 
-    private fun startSession() {
+    private fun startSession(
+        captureProjected: (((Result<Bitmap>) -> Unit) -> Unit)? = null,
+        observeForegroundApp: (String?) -> Unit = {},
+    ) {
         session = AccessibleCaptureSession(source, {
             overlayHiddenOnDelivery += overlayHidden
             frames += it
@@ -58,15 +61,19 @@ class AccessibleCaptureSessionTest {
             }, selectedApp = { selectedPackage }, hideForDisplayCapture = {
                 overlayHidden = it
                 overlayVisibilityChanges += it
-            })
+            }, captureProjected = captureProjected, observeForegroundApp = observeForegroundApp)
         session.start()
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    private fun replaceSource(configure: FakeSource.() -> Unit) {
+    private fun replaceSource(
+        captureProjected: (((Result<Bitmap>) -> Unit) -> Unit)? = null,
+        observeForegroundApp: (String?) -> Unit = {},
+        configure: FakeSource.() -> Unit,
+    ) {
         session.close()
         source = FakeSource().apply(configure)
-        startSession()
+        startSession(captureProjected, observeForegroundApp)
     }
 
     @After fun cleanUp() {
@@ -292,6 +299,70 @@ class AccessibleCaptureSessionTest {
         assertEquals(listOf(1, 1, 1, 1, 1), source.requests)
         assertTrue(source.displayCallbacks.isEmpty())
         assertTrue(overlayVisibilityChanges.isEmpty())
+    }
+
+    @Test fun appProjectionWaitsForAnExplicitlyConfirmedPackageWithoutUsingOtherCaptureModes() {
+        val projectedCallbacks = mutableListOf<(Result<Bitmap>) -> Unit>()
+        val foreground = mutableListOf<String?>()
+        val reader = window(1).copy(packageName = "example.reader")
+        selectedPackage = ""
+        replaceSource(captureProjected = { projectedCallbacks += it }, observeForegroundApp = { foreground += it }) {
+            items = listOf(reader)
+            supportsDisplayCapture = true
+        }
+        advance(500)
+        assertEquals(reader.packageName, foreground.last())
+        assertEquals("正在定位所选应用", errors.last())
+
+        selectedPackage = null
+        advance(500)
+        assertTrue(projectedCallbacks.isEmpty())
+        assertTrue(source.requests.isEmpty())
+        assertTrue(source.displayCallbacks.isEmpty())
+        assertTrue(frames.isEmpty())
+    }
+
+    @Test fun displaySizedProjectionIsDiscardedForTheVerifiedAppWindowAndNeverUsesDisplayFallback() {
+        val projectedCallbacks = mutableListOf<(Result<Bitmap>) -> Unit>()
+        val reader = window(2).copy(packageName = "example.reader", bounds = Rect(50, 100, 350, 700))
+        selectedPackage = reader.packageName
+        replaceSource(captureProjected = { projectedCallbacks += it }) {
+            items = listOf(reader)
+            supportsDisplayCapture = true
+        }
+        assertEquals(1, projectedCallbacks.size)
+        assertTrue(source.requests.isEmpty())
+        val fullDisplay = Bitmap.createBitmap(400, 800, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.MAGENTA) }
+        projectedCallbacks[0](Result.success(fullDisplay))
+
+        assertTrue(fullDisplay.isRecycled)
+        assertEquals(listOf(reader.id), source.requests)
+        assertTrue(frames.isEmpty())
+        source.callbacks.single()(Result.failure(CaptureFailure("窗口暂时无法截图", canFallback = true)))
+        advance(550)
+        assertEquals(2, projectedCallbacks.size)
+        assertTrue(source.displayCallbacks.isEmpty())
+        assertTrue(overlayVisibilityChanges.isEmpty())
+        assertTrue(frames.isEmpty())
+    }
+
+    @Test fun aSizedProjectionOfTheConfirmedAppIsComposedWithoutAnExtraScreenshot() {
+        val projectedCallbacks = mutableListOf<(Result<Bitmap>) -> Unit>()
+        val reader = window(2).copy(packageName = "example.reader", bounds = Rect(50, 100, 350, 700))
+        selectedPackage = reader.packageName
+        replaceSource(captureProjected = { projectedCallbacks += it }) {
+            items = listOf(reader)
+            supportsDisplayCapture = true
+        }
+        val projection = Bitmap.createBitmap(300, 600, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        projectedCallbacks.single()(Result.success(projection))
+
+        val composed = frames.single()
+        assertTrue(projection.isRecycled)
+        assertEquals(Color.BLUE, composed.getPixel(100, 200))
+        assertEquals(Color.rgb(240, 240, 240), composed.getPixel(10, 200))
+        assertTrue(source.requests.isEmpty())
+        assertTrue(source.displayCallbacks.isEmpty())
     }
 
     @Test fun keyboardObstructionDoesNotInvokeTheAvailableDisplayFallback() {

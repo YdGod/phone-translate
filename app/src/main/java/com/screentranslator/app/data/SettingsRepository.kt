@@ -63,6 +63,7 @@ class SettingsRepository(context: Context) {
             region = captureRegion,
             translationMode = mode,
             captureAppPackage = captureAppPackage,
+            workBackground = normalizeWorkBackground(preferences.getString(WORK_BACKGROUND, null).orEmpty()),
         )
     }
 
@@ -88,6 +89,7 @@ class SettingsRepository(context: Context) {
             .putLong("stable_delay_ms", settings.stableDelayMs.coerceIn(350L, 3000L))
             .putString("region", settings.region)
             .putString(CAPTURE_APP_PACKAGE, settings.captureAppPackage?.takeIf(String::isNotBlank))
+            .putString(WORK_BACKGROUND, normalizeWorkBackground(settings.workBackground).takeIf { it.isNotEmpty() })
             .commit()
         if (!saved) throw IllegalStateException("保存失败，请检查设备存储空间后重试。")
         credentialReadFailed = false
@@ -132,6 +134,7 @@ class SettingsRepository(context: Context) {
 
     private companion object {
         const val CAPTURE_APP_PACKAGE = "capture_app_package"
+        const val WORK_BACKGROUND = "work_background"
         const val KEY_ALIAS = "screen_translator_api_key_v1"
         val keyLock = Any()
     }

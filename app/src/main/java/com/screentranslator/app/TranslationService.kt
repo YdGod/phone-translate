@@ -17,6 +17,8 @@ import android.os.SystemClock
 import android.util.Size
 import android.widget.Toast
 import com.screentranslator.app.capture.AccessibleCaptureSession
+import com.screentranslator.app.capture.ProjectedAppBinding
+import com.screentranslator.app.capture.ProjectedScreenSource
 import com.screentranslator.app.core.FrameAnalysis
 import com.screentranslator.app.core.NormalizedCaptureRegion
 import com.screentranslator.app.core.OcrEngine
@@ -67,6 +69,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
     private var lastNotice = ""
     private var lastNoticeAt = 0L
     private var capture: AccessibleCaptureSession? = null
+    private var appProjection: ProjectedScreenSource? = null
     private var request: Job? = null
     private var regionScan: Job? = null
     private var lastRegionFrame = 0
@@ -101,41 +104,107 @@ class TranslationService : Service(), OverlayController.Callbacks {
         when (intent?.action) {
             ACTION_STOP -> stopSelf()
             ACTION_EXIT -> { restoreStandby = false; stopSelf() }
-            ACTION_START -> {
-                if (capture != null) return START_NOT_STICKY
+            ACTION_START, ACTION_START_APP -> {
+                if (intent.action == ACTION_START && capture != null && appProjection == null) return START_NOT_STICKY
                 try {
-                    startForeground(NOTIFICATION_ID, notification("正在启动屏幕翻译"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-                    val access = ScreenAccessService.instance ?: error("请在系统无障碍设置中开启随屏翻服务")
-                    if (config.requiresApiCredentials && (config.apiKey.isBlank() || config.model.isBlank())) error("请先配置 API Key 和模型")
-                    overlays = OverlayController(access, this)
-                    BubbleService.hide(this)
-                    overlays.attach()
-                    capture = AccessibleCaptureSession(access, ::onFrame,
-                        { invalidatePage(dropFrame = true) },
-                        { message -> invalidatePage(dropFrame = true); setStatus(message) },
-                        { failAndStop("随屏翻无障碍服务已断开，请重新开启") },
-                        shouldInvalidateOnTargetScroll = { NormalizedCaptureRegion.decode(config.region) == null },
-                        onOcclusionChanged = overlays::setCaptureOcclusion,
-                        onFrameOcclusion = { frameOcclusion = it },
-                        selectedApp = { repository.captureAppPackage },
-                        mayCaptureDisplay = { !panelOpen && !destroyed && !MainActivity.isSettingsVisible },
-                        hideForDisplayCapture = overlays::setDisplayCaptureHidden)
-                    isRunning = true
-                    capture!!.start()
-                    stopService(Intent(this, VoiceTranslationService::class.java))
-                    setStatus("请打开要翻译的应用")
-                    // Screenshots omit our overlay; periodic settings refresh never hides it.
-                    scope.launch {
-                        while (true) {
-                            kotlinx.coroutines.delay(180)
-                            tick()
-                        }
-                    }
+                    val projectionData = if (intent.action == ACTION_START_APP) {
+                        intent.getParcelableExtra(EXTRA_APP_CAPTURE_RESULT, Intent::class.java)
+                            ?: error("请在系统选择器中重新选择要翻译的应用")
+                    } else null
+                    startCapture(projectionData, intent.getStringExtra(EXTRA_APP_PICKER_PACKAGE))
                 } catch (e: Exception) { failAndStop(e.message ?: "无法启动屏幕捕获") }
             }
             else -> if (!isRunning) stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    private fun startCapture(projectionData: Intent?, pickerPackage: String? = null) {
+        val access = ScreenAccessService.instance ?: error("请在系统无障碍设置中开启随屏翻服务")
+        val settings = repository.load()
+        if (settings.requiresApiCredentials && (settings.apiKey.isBlank() || settings.model.isBlank())) {
+            error("请先配置 API Key 和模型")
+        }
+        val alreadyRunning = isRunning
+        val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+            (if (projectionData == null) 0 else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        startForeground(NOTIFICATION_ID, notification("正在启动屏幕翻译"), type)
+
+        capture?.close()
+        capture = null
+        appProjection?.close()
+        appProjection = null
+        if (!::overlays.isInitialized) {
+            overlays = OverlayController(access, this)
+            BubbleService.hide(this)
+            overlays.attach()
+        }
+        invalidatePage(dropFrame = true)
+        cache.clear()
+        if (projectionData == null) repository.captureAppPackage = null
+        config = settings.copy(captureAppPackage = repository.captureAppPackage)
+        targetVisible = projectionData == null
+        manualRequested = projectionData != null && !config.autoTranslate
+        manualAfterFrame = cleanFrames
+
+        val binding = projectionData?.let {
+            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .resolveActivity(packageManager)?.packageName
+            ProjectedAppBinding(setOfNotNull(packageName, pickerPackage, launcher, "com.android.systemui", "android"))
+        }
+        val projected = projectionData?.let { startAppProjection(it) }
+        capture = AccessibleCaptureSession(access, ::onFrame,
+            { invalidatePage(dropFrame = true) },
+            { message -> invalidatePage(dropFrame = true); setStatus(message) },
+            { failAndStop("随屏翻无障碍服务已断开，请重新开启") },
+            shouldInvalidateOnTargetScroll = { NormalizedCaptureRegion.decode(config.region) == null },
+            onOcclusionChanged = overlays::setCaptureOcclusion,
+            onFrameOcclusion = { frameOcclusion = it },
+            selectedApp = { binding?.let { it.packageName.orEmpty() } },
+            mayCaptureDisplay = { !panelOpen && !destroyed && !MainActivity.isSettingsVisible },
+            hideForDisplayCapture = overlays::setDisplayCaptureHidden,
+            captureProjected = projected?.let { it::capture },
+            observeForegroundApp = { owner ->
+                binding?.observe(owner.takeIf { targetVisible }, SystemClock.uptimeMillis())?.let { selected ->
+                    repository.captureAppPackage = selected
+                    config = config.copy(captureAppPackage = selected)
+                    setStatus("应用模式已开启 · 正在读取所选应用")
+                }
+            })
+        isRunning = true
+        capture!!.start()
+        stopService(Intent(this, VoiceTranslationService::class.java))
+        setStatus(if (binding == null) "请打开要翻译的应用" else "正在打开系统选择的应用")
+        if (binding != null) scope.launch {
+            kotlinx.coroutines.delay(5_000)
+            if (appProjection === projected && binding.packageName == null) {
+                failAndStop("系统未打开要翻译的应用，请重新选择「单个应用」。")
+            }
+        }
+        if (!alreadyRunning) scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(180)
+                tick()
+            }
+        }
+    }
+
+    private fun startAppProjection(data: Intent): ProjectedScreenSource {
+        lateinit var projection: ProjectedScreenSource
+        projection = ProjectedScreenSource(this, data,
+            onVisibilityChanged = { visible ->
+                if (appProjection === projection && targetVisible != visible) {
+                    targetVisible = visible
+                    invalidatePage(dropFrame = true)
+                    if (!visible) setStatus("应用模式已暂停 · 返回所选应用后继续")
+                }
+            },
+            onStopped = {
+                if (appProjection === projection) failAndStop("应用共享已结束，已停止屏幕翻译。")
+            })
+        appProjection = projection
+        projection.start()
+        return projection
     }
 
     private fun onFrame(bitmap: Bitmap) {
@@ -409,13 +478,13 @@ class TranslationService : Service(), OverlayController.Callbacks {
     }
 
     override fun onCaptureAppSelected(packageName: String?) {
-        if (destroyed || repository.captureAppPackage == packageName) return
-        repository.captureAppPackage = packageName
-        config = config.copy(captureAppPackage = packageName)
-        invalidatePage(dropFrame = true)
-        manualRequested = !config.autoTranslate
-        manualAfterFrame = cleanFrames
-        setStatus(if (packageName == null) "已切换到全屏模式" else "已切换到应用模式 · 等待选定应用的画面")
+        if (destroyed || packageName != null) return
+        runCatching { startCapture(null) }.onFailure { failAndStop("无法切换到全屏模式，请重新开启翻译。") }
+    }
+
+    override fun openAppCapturePicker() {
+        startActivity(Intent(this, MainActivity::class.java).setAction(MainActivity.ACTION_REQUEST_APP_CAPTURE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
     }
 
     override fun openSettings() {
@@ -504,6 +573,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
         isRunning = false
         statusText = "未开启"
         capture?.close(); capture = null
+        appProjection?.close(); appProjection = null
         request?.cancel()
         regionScan?.cancel()
         scope.cancel()
@@ -524,6 +594,9 @@ class TranslationService : Service(), OverlayController.Callbacks {
 
     companion object {
         const val ACTION_START = "com.screentranslator.app.START"
+        const val ACTION_START_APP = "com.screentranslator.app.START_APP_CAPTURE"
+        const val EXTRA_APP_CAPTURE_RESULT = "app_capture_result"
+        const val EXTRA_APP_PICKER_PACKAGE = "app_capture_picker_package"
         const val ACTION_STOP = "com.screentranslator.app.STOP"
         const val ACTION_EXIT = "com.screentranslator.app.EXIT"
         private const val CHANNEL = "screen_translation"

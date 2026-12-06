@@ -38,6 +38,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         fun translateOnce()
         fun toggleAuto()
         fun openSettings()
+        fun openAppCapturePicker() = Unit
         fun stop()
         fun onPanelChanged(open: Boolean)
         fun onRegionSelected(region: NormalizedCaptureRegion?) = Unit
@@ -217,8 +218,11 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         addHeader(content, "随屏翻", if (auto) "自动翻译" else "手动模式")
         addLiveStatus(content)
         addButton(content, "翻译一次", primary = true) { showTranslation(); closePanel(); callbacks.translateOnce() }
-        addButton(content, "应用模式 · 选择应用") { showCaptureAppPicker() }
-        if (settings.captureAppPackage != null) addButton(content, "切换全屏模式") { selectCaptureApp(null) }
+        addButton(content, "应用模式 · 选择应用") { closePanel(); callbacks.openAppCapturePicker() }
+        if (settings.captureAppPackage != null) addButton(content, "切换全屏模式") {
+            callbacks.onCaptureAppSelected(null)
+            closePanel()
+        }
         addButton(content, "框选翻译区域") { showRegionSelector() }
         if (settings.captureRegion != "full") addButton(content, "恢复整幅画面") {
             callbacks.onRegionSelected(null)
@@ -249,24 +253,6 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         addButton(content, "结束屏幕翻译", quiet = true, destructive = true) { closePanel(); callbacks.stop() }
         addButton(content, "收起", quiet = true) { closePanel() }
         showPanel(content)
-    }
-
-    private fun showCaptureAppPicker() {
-        val content = container()
-        addHeader(content, "选择翻译应用", "应用模式")
-        val selected = settings.captureAppPackage
-        val apps = CaptureAppPicker.apps(context)
-        if (apps.isEmpty()) content.addView(label("没有可选的可启动应用", 13f))
-        for (app in apps) {
-            addButton(content, app.label, primary = app.packageName == selected) { selectCaptureApp(app.packageName) }
-        }
-        addButton(content, "返回", quiet = true) { showMenu() }
-        showPanel(content)
-    }
-
-    private fun selectCaptureApp(packageName: String?) {
-        if (settings.captureAppPackage != packageName) callbacks.onCaptureAppSelected(packageName)
-        closePanel()
     }
 
     private fun showTranscript() {

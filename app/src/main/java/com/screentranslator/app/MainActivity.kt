@@ -9,11 +9,15 @@ import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.InsetDrawable
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.InputFilter
 import android.text.InputType
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.View
@@ -40,9 +44,12 @@ import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.data.LanguageCatalog
 import com.screentranslator.app.data.HunyuanModel
 import com.screentranslator.app.data.TranslationMode
+import com.screentranslator.app.data.WORK_BACKGROUND_LIMIT
 import com.screentranslator.app.core.NormalizedCaptureRegion
 import com.screentranslator.app.data.captureRegionLabel
 import com.screentranslator.app.data.captureRegionPresets
+import com.screentranslator.app.data.limitWorkBackground
+import com.screentranslator.app.data.normalizeWorkBackground
 import com.screentranslator.app.ui.AppAppearance
 import com.screentranslator.app.ui.CaptureAppPicker
 import com.screentranslator.app.ui.StyleSurfaces
@@ -64,6 +71,8 @@ class MainActivity : Activity() {
     private lateinit var endpoint: EditText
     private lateinit var secret: EditText
     private lateinit var model: EditText
+    private lateinit var workBackground: EditText
+    private lateinit var clearWorkBackground: Button
     private lateinit var sourceLanguage: Spinner
     private lateinit var language: Spinner
     private lateinit var translationMode: Spinner
@@ -106,7 +115,10 @@ class MainActivity : Activity() {
     private var busy = false
     private var passwordVisible = false
     private var initialLoadError = false
-    private var captureAfterPermissions = false
+    private enum class ScreenCaptureMode { FULL, APP }
+    private var captureAfterPermissions: ScreenCaptureMode? = null
+    private var awaitingAppCapture = false
+    private var appCapturePickerPackage: String? = null
     private var leavingForSystemUi = false
     private var closingApp = false
     private var settingsVisit = 0
@@ -134,6 +146,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        awaitingAppCapture = savedInstanceState?.getBoolean(STATE_AWAITING_APP_CAPTURE) == true
+        appCapturePickerPackage = savedInstanceState?.getString(STATE_APP_CAPTURE_PICKER_PACKAGE)
+        capturePending = awaitingAppCapture
         repository = SettingsRepository(this)
         val retained = lastNonConfigurationInstance as? Draft
         selectedPage = retained?.page ?: 0
@@ -160,7 +175,7 @@ class MainActivity : Activity() {
         }
         window.decorView.post {
             if (isFinishing || isDestroyed) return@post
-            if (intent.action == ACTION_REQUEST_CAPTURE) {
+            if (intent.action == ACTION_REQUEST_CAPTURE || intent.action == ACTION_REQUEST_APP_CAPTURE) {
                 handleCaptureRequest(intent)
             } else if (intent.action == ACTION_OPEN_VOICE_SETTINGS) {
                 showVoiceTranslationSettings(intent)
@@ -305,8 +320,10 @@ class MainActivity : Activity() {
         connection.addView(networkProgress, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(12) })
         connectionStatus = label("可自动读取模型；接口不支持时，也可手动填写。", 12f, secondary)
         connection.addView(connectionStatus, layout(top = 14))
+        addWorkBackgroundInput(connection, settings.workBackground)
         saveButton = button(if (returnsToVoiceSetup) "保存并返回" else "保存设置") { saveChanges() }
-        connection.addView(label("密钥加密保存在本机。识别文字会发送至你配置的接口，截图不上传。", 12f, secondary), layout(top = 14))
+        connection.addView(label("密钥加密保存在本机。识别文字和世界观补充会发送至你配置的接口，截图不上传。",
+            12f, secondary), layout(top = 14))
         offlineCard = card(service)
         localModeTitle = label("", 17f, foreground, true)
         offlineCard.addView(localModeTitle, layout(bottom = 10))
@@ -441,7 +458,47 @@ class MainActivity : Activity() {
         region = regions[region.selectedItemPosition.coerceAtLeast(0)],
         translationMode = selectedTranslationMode(),
         captureAppPackage = selectedCaptureApp,
+        workBackground = normalizeWorkBackground(workBackground.text.toString()),
     )
+
+    private fun addWorkBackgroundInput(parent: LinearLayout, value: String) {
+        parent.addView(View(this).apply { setBackgroundColor(borderColor) },
+            LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)).apply {
+                topMargin = dp(18); bottomMargin = dp(14)
+            })
+        workBackground = input(parent, "世界观补充", "选填人物、称呼、术语或故事设定", limitWorkBackground(value)).apply {
+            setSingleLine(false)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            gravity = Gravity.TOP or Gravity.START
+            minLines = 3
+            maxLines = 6
+            filters = arrayOf(InputFilter { source, start, end, dest, dstart, dend ->
+                if (start == end) null else {
+                    val kept = Character.codePointCount(dest, 0, dstart) + Character.codePointCount(dest, dend, dest.length)
+                    val pasted = source.subSequence(start, end).toString()
+                    val allowed = limitWorkBackground(pasted, WORK_BACKGROUND_LIMIT - kept).length
+                    if (allowed == pasted.length) null else source.subSequence(start, start + allowed)
+                }
+            })
+        }
+        val remaining = label("", 12f, secondary)
+        clearWorkBackground = button("清空补充") { workBackground.text.clear() }
+        parent.addView(row().apply {
+            addView(remaining, weighted())
+            addView(clearWorkBackground, LinearLayout.LayoutParams(-2, -2))
+        }, layout(top = -8))
+        fun updateRemaining() {
+            val text = workBackground.text
+            remaining.text = "还可填写 ${WORK_BACKGROUND_LIMIT - Character.codePointCount(text, 0, text.length)} 字"
+            clearWorkBackground.isEnabled = !busy && text.isNotEmpty()
+        }
+        workBackground.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) = updateRemaining()
+        })
+        updateRemaining()
+    }
 
     private fun selectCaptureApp(packageName: String?) {
         selectedCaptureApp = packageName
@@ -449,14 +506,11 @@ class MainActivity : Activity() {
     }
 
     private fun showCaptureAppPicker() {
-        val apps = CaptureAppPicker.apps(this)
-        val labels = (listOf("全屏模式") + apps.map { "应用模式 · ${it.label}" }).toTypedArray()
-        val selected = if (selectedCaptureApp == null) 0 else apps.indexOfFirst { it.packageName == selectedCaptureApp }
-            .let { if (it < 0) -1 else it + 1 }
         AlertDialog.Builder(this).setTitle("截屏模式")
-            .setSingleChoiceItems(labels, selected) { dialog, index ->
-                selectCaptureApp(apps.getOrNull(index - 1)?.packageName)
+            .setSingleChoiceItems(arrayOf("全屏模式", "应用模式 · 在系统对话框中选择单个应用"),
+                if (selectedCaptureApp == null) 0 else 1) { dialog, index ->
                 dialog.dismiss()
+                if (index == 0) selectFullScreenCapture() else beginStart(ScreenCaptureMode.APP)
             }
             .setNegativeButton("取消", null).show()
     }
@@ -535,10 +589,10 @@ class MainActivity : Activity() {
     private fun saveSettings(requireCredentials: Boolean = false, onSaved: () -> Unit) =
         saveSettings(requireCredentials, allowVoiceTranscriptTarget = false, onSaved = onSaved)
 
-    private fun saveSettings(requireCredentials: Boolean, allowVoiceTranscriptTarget: Boolean,
+    private fun saveSettings(requireCredentials: Boolean, allowVoiceTranscriptTarget: Boolean, draft: AppSettings? = null,
                              onSaved: () -> Unit) {
         if (busy) return
-        val settings = collectSettings()
+        val settings = draft ?: collectSettings()
         if (!validate(settings, requireCredentials, requireCredentials, allowVoiceTranscriptTarget)) return
         scope.launch {
             setBusy(true)
@@ -677,9 +731,35 @@ class MainActivity : Activity() {
     @Deprecated("Uses the Activity document picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_APP_CAPTURE) {
+            if (!awaitingAppCapture) return
+            awaitingAppCapture = false
+            capturePending = false
+            leavingForSystemUi = false
+            val pickerPackage = appCapturePickerPackage
+            appCapturePickerPackage = null
+            if (resultCode == RESULT_OK && data != null && !isFinishing && !isDestroyed) {
+                try {
+                    startForegroundService(Intent(this, TranslationService::class.java)
+                        .setAction(TranslationService.ACTION_START_APP)
+                        .putExtra(TranslationService.EXTRA_APP_CAPTURE_RESULT, data)
+                        .putExtra(TranslationService.EXTRA_APP_PICKER_PACKAGE, pickerPackage))
+                } catch (_: Exception) {
+                    toast("无法开启应用模式，请重新选择应用。")
+                }
+            }
+            refreshSessionState()
+            return
+        }
         if (requestCode == IMPORT_HUNYUAN && resultCode == RESULT_OK) {
             data?.data?.let { uri -> prepareHunyuan("正在校验并导入模型…") { hunyuanModel.importFile(uri) } }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(STATE_AWAITING_APP_CAPTURE, awaitingAppCapture)
+        outState.putString(STATE_APP_CAPTURE_PICKER_PACKAGE, appCapturePickerPackage)
+        super.onSaveInstanceState(outState)
     }
 
     private fun setBusy(value: Boolean) {
@@ -695,6 +775,8 @@ class MainActivity : Activity() {
         endpoint.isEnabled = !value
         secret.isEnabled = !value
         model.isEnabled = !value
+        workBackground.isEnabled = !value
+        clearWorkBackground.isEnabled = !value && workBackground.text.isNotEmpty()
         networkProgress.visibility = if (value) View.VISIBLE else View.GONE
         refreshSessionState()
     }
@@ -705,19 +787,47 @@ class MainActivity : Activity() {
         connectionStatus.announceForAccessibility(message)
     }
 
-    private fun beginStart() {
-        if (capturePending || busy || TranslationService.isRunning) return
+    private fun selectFullScreenCapture() {
+        val previous = repository.captureAppPackage
+        if (!TranslationService.isRunning || previous == null) {
+            selectCaptureApp(null)
+            return
+        }
+        val visit = settingsVisit
+        saveSettings(requireCredentials = true, allowVoiceTranscriptTarget = false,
+            draft = collectSettings().copy(captureAppPackage = previous)) {
+            if (TranslationService.isRunning) {
+                try {
+                    startService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_START))
+                    if (visit == settingsVisit && isSettingsVisible && !isFinishing && !isDestroyed) moveTaskToBack(true)
+                } catch (_: Exception) {
+                    toast("无法切换到全屏模式，请重试。")
+                }
+            } else selectCaptureApp(null)
+        }
+    }
+
+    private fun beginStart() = beginStart(if (selectedCaptureApp == null) ScreenCaptureMode.FULL else ScreenCaptureMode.APP)
+
+    private fun beginStart(mode: ScreenCaptureMode) {
+        if (capturePending || busy || captureAfterPermissions != null ||
+            (mode == ScreenCaptureMode.FULL && TranslationService.isRunning)) return
+        // The selected application is committed only after the service verifies the system grant.
+        if (mode == ScreenCaptureMode.APP) selectCaptureApp(repository.captureAppPackage)
+        val visit = settingsVisit
         saveSettings(requireCredentials = true) {
-            captureAfterPermissions = true
+            if (visit != settingsVisit || !isSettingsVisible || isFinishing || isDestroyed) return@saveSettings
+            captureAfterPermissions = mode
             requestOverlayPermission()
         }
     }
 
     private fun handleCaptureRequest(request: Intent) {
+        val requestApp = request.action == ACTION_REQUEST_APP_CAPTURE
         request.action = null
         selectCaptureRegion(repository.captureRegion)
         selectCaptureApp(repository.captureAppPackage)
-        beginStart()
+        if (requestApp) beginStart(ScreenCaptureMode.APP) else beginStart()
     }
 
     private fun openVoiceSetup() {
@@ -736,7 +846,7 @@ class MainActivity : Activity() {
     }
 
     private fun requestFloatingPermissions() {
-        captureAfterPermissions = false
+        captureAfterPermissions = null
         requestOverlayPermission()
     }
 
@@ -753,10 +863,12 @@ class MainActivity : Activity() {
                     } catch (_: Exception) {
                         awaitingOverlay = false
                         leavingForSystemUi = false
+                        captureAfterPermissions = null
                         toast("无法打开权限页面，请到系统设置中为随屏翻开启悬浮窗权限。")
                     }
                 }
-                .setNegativeButton("稍后设置") { _, _ -> captureAfterPermissions = false }
+                .setNegativeButton("稍后设置") { _, _ -> captureAfterPermissions = null }
+                .setOnCancelListener { captureAfterPermissions = null }
                 .show()
             return
         }
@@ -777,8 +889,7 @@ class MainActivity : Activity() {
         if (!Settings.canDrawOverlays(this)) return
         flow.edit().putBoolean("bubble_enabled", true).apply()
         refreshSessionState()
-        if (captureAfterPermissions) {
-            captureAfterPermissions = false
+        if (captureAfterPermissions != null) {
             explainCapture()
         } else {
             toast("悬浮球已就绪。配置完成后按返回或 Home，右侧会保留小球。")
@@ -786,7 +897,8 @@ class MainActivity : Activity() {
     }
 
     private fun explainCapture() {
-        if (capturePending || isFinishing || TranslationService.isRunning) return
+        if (capturePending || isFinishing ||
+            (captureAfterPermissions != ScreenCaptureMode.APP && TranslationService.isRunning)) return
         if (ScreenAccessService.instance != null) { startWindowTranslation(); return }
         AlertDialog.Builder(this)
             .setTitle("开启随屏翻无障碍服务")
@@ -803,27 +915,55 @@ class MainActivity : Activity() {
                 } catch (_: Exception) {
                     awaitingAccess = false
                     leavingForSystemUi = false
+                    captureAfterPermissions = null
                     toast("请打开系统设置 → 无障碍 → 已下载的应用 → 随屏翻，开启后返回。")
                 }
             }
-            .setNegativeButton("取消", null)
+            .setNegativeButton("取消") { _, _ -> captureAfterPermissions = null }
+            .setOnCancelListener { captureAfterPermissions = null }
             .show()
     }
 
     private fun startWindowTranslation() {
         awaitingAccess = false
-        if (ScreenAccessService.instance == null || TranslationService.isRunning || capturePending) return
+        val mode = captureAfterPermissions ?: ScreenCaptureMode.FULL
+        captureAfterPermissions = null
+        if (ScreenAccessService.instance == null || capturePending || isFinishing) return
+        if (mode == ScreenCaptureMode.APP) {
+            requestSystemAppCapture()
+            return
+        }
+        if (TranslationService.isRunning) return
         capturePending = true
         try {
             startForegroundService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_START))
-            val targetApp = repository.captureAppPackage
-            toast(if (targetApp == null) "全屏模式已开启。打开要阅读的应用后即可翻译。"
-                else "应用模式已开启。请打开${CaptureAppPicker.appLabel(this, targetApp)}。")
+            toast("全屏模式已开启。打开要阅读的应用后即可翻译。")
             moveTaskToBack(true)
         } catch (_: Exception) {
             toast("启动失败，请确认随屏翻无障碍服务已开启后重试。")
         } finally {
             capturePending = false
+        }
+        refreshSessionState()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestSystemAppCapture() {
+        capturePending = true
+        awaitingAppCapture = true
+        leavingForSystemUi = true
+        try {
+            val projection = getSystemService(MediaProjectionManager::class.java)
+            val request = projection.createScreenCaptureIntent()
+            appCapturePickerPackage = request.resolveActivity(packageManager)?.packageName ?: request.component?.packageName
+            toast("在系统对话框中选择单个应用。")
+            startActivityForResult(request, REQUEST_APP_CAPTURE)
+        } catch (_: Exception) {
+            awaitingAppCapture = false
+            capturePending = false
+            appCapturePickerPackage = null
+            leavingForSystemUi = false
+            toast("未能打开系统应用选择，请重试。")
         }
         refreshSessionState()
     }
@@ -933,6 +1073,7 @@ class MainActivity : Activity() {
                     endpoint.setText(saved.baseUrl)
                     secret.setText(saved.apiKey)
                     model.setText(saved.model)
+                    workBackground.setText(saved.workBackground)
                     sourceLanguage.setSelection(sourceScripts.indexOf(saved.ocrScript).coerceAtLeast(0))
                     language.setSelection(languages.indexOf(saved.targetLanguage).coerceAtLeast(0))
                     translationMode.setSelection(saved.translationMode.ordinal)
@@ -950,7 +1091,10 @@ class MainActivity : Activity() {
         if (awaitingOverlay) {
             awaitingOverlay = false
             if (Settings.canDrawOverlays(this)) requestNotificationPermission()
-            else toast("尚未允许悬浮窗，请授权后再开启。")
+            else {
+                captureAfterPermissions = null
+                toast("尚未允许悬浮窗，请授权后再开启。")
+            }
         }
     }
 
@@ -968,9 +1112,10 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (returnsToVoiceSetup && intent.action != ACTION_REQUEST_CAPTURE && intent.action != ACTION_OPEN_VOICE_SETTINGS) return
+        if (returnsToVoiceSetup && intent.action != ACTION_REQUEST_CAPTURE && intent.action != ACTION_REQUEST_APP_CAPTURE &&
+            intent.action != ACTION_OPEN_VOICE_SETTINGS) return
         setIntent(intent)
-        if (intent.action == ACTION_REQUEST_CAPTURE) {
+        if (intent.action == ACTION_REQUEST_CAPTURE || intent.action == ACTION_REQUEST_APP_CAPTURE) {
             window.decorView.post { if (!isFinishing && !isDestroyed) handleCaptureRequest(intent) }
         } else if (intent.action == ACTION_OPEN_VOICE_SETTINGS) {
             showVoiceTranslationSettings(intent)
@@ -1175,7 +1320,11 @@ class MainActivity : Activity() {
 
     companion object {
         private const val IMPORT_HUNYUAN = 212
+        private const val REQUEST_APP_CAPTURE = 213
+        private const val STATE_AWAITING_APP_CAPTURE = "awaiting_screen_app_capture"
+        private const val STATE_APP_CAPTURE_PICKER_PACKAGE = "screen_app_capture_picker_package"
         const val ACTION_REQUEST_CAPTURE = "com.screentranslator.app.REQUEST_CAPTURE"
+        const val ACTION_REQUEST_APP_CAPTURE = "com.screentranslator.app.REQUEST_APP_CAPTURE"
         internal const val ACTION_OPEN_VOICE_SETTINGS = "com.screentranslator.app.OPEN_VOICE_SETTINGS"
         internal const val EXTRA_VOICE_SERVICES_PAGE = "open_voice_services_page"
         internal const val EXTRA_RETURN_TO_VOICE_SETUP = "return_to_voice_setup"

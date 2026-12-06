@@ -37,7 +37,7 @@
         <service android:name=".VoiceTranslationService" android:exported="false"
             android:foregroundServiceType="microphone|mediaProjection" />
         <service android:name=".TranslationService" android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|mediaProjection">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-started on-screen translation using authorized accessibility window screenshots and a visible translation overlay; stops when user ends the session." />
         </service>
