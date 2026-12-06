@@ -4,7 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.view.accessibility.AccessibilityEvent
 
-/** User-enabled visual translation support. Never reads nodes or performs input actions. */
+/** User-enabled visual translation support. Does not read accessibility text or perform input actions. */
 class ScreenAccessService : AccessibilityService() {
     interface Listener {
         fun onWindowEvent(windowId: Int, eventType: Int)

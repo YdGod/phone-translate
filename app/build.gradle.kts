@@ -11,8 +11,8 @@ android {
         applicationId = "com.screentranslator.app"
         minSdk = 34
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.4.14"
+        versionCode = 23
+        versionName = "0.4.15"
         testInstrumentationRunner = "com.screentranslator.app.OcrImageInstrumentation"
         externalNativeBuild {
             cmake { abiFilters += listOf("arm64-v8a", "x86_64") }

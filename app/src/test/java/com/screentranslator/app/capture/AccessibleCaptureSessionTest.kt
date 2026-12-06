@@ -1,7 +1,9 @@
 package com.screentranslator.app.capture
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Region
 import android.os.Looper
@@ -31,20 +33,40 @@ class AccessibleCaptureSessionTest {
     private val errors = mutableListOf<String>()
     private val occlusionUpdates = mutableListOf<List<Rect>>()
     private val frameOcclusionUpdates = mutableListOf<List<Rect>>()
+    private val overlayVisibilityChanges = mutableListOf<Boolean>()
+    private val overlayHiddenOnDelivery = mutableListOf<Boolean>()
     private var changes = 0
     private var disconnected = false
     private var invalidateOnScroll = true
+    private var selectedPackage: String? = null
+    private var overlayHidden = false
 
     @Before fun setUp() {
         source = FakeSource()
-        session = AccessibleCaptureSession(source, { frames += it }, { changes++ }, { errors += it }, { disconnected = true },
+        startSession()
+    }
+
+    private fun startSession() {
+        session = AccessibleCaptureSession(source, {
+            overlayHiddenOnDelivery += overlayHidden
+            frames += it
+        }, { changes++ }, { errors += it }, { disconnected = true },
             shouldInvalidateOnTargetScroll = { invalidateOnScroll }, onOcclusionChanged = { occlusionUpdates += it },
             onFrameOcclusion = {
                 assertEquals(frames.size, frameOcclusionUpdates.size)
                 frameOcclusionUpdates += it
+            }, selectedApp = { selectedPackage }, hideForDisplayCapture = {
+                overlayHidden = it
+                overlayVisibilityChanges += it
             })
         session.start()
         shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun replaceSource(configure: FakeSource.() -> Unit) {
+        session.close()
+        source = FakeSource().apply(configure)
+        startSession()
     }
 
     @After fun cleanUp() {
@@ -165,20 +187,176 @@ class AccessibleCaptureSessionTest {
     }
 
     @Test fun secureWindowFailureDoesNotCreateFallbackScreenshot() {
+        source.supportsDisplayCapture = true
         source.callbacks[0](Result.failure(CaptureFailure("当前页面禁止截图，无法翻译")))
         assertEquals(listOf("当前页面禁止截图，无法翻译"), errors)
         assertTrue(frames.isEmpty())
         assertEquals(1, source.requests.size)
+        advance(550)
+        assertEquals(listOf(1, 1), source.requests)
+        assertTrue(source.displayCallbacks.isEmpty())
+        assertTrue(overlayVisibilityChanges.isEmpty())
     }
 
     @Test fun missingWindowAndKeyboardObstructionHaveDifferentStatuses() {
         source.items = emptyList()
         source.listener!!.onWindowEvent(1, AccessibilityEvent.TYPE_WINDOWS_CHANGED)
-        assertEquals("系统暂未提供可读取的应用窗口 · 正在重试", errors.last())
+        assertEquals("正在等待可读取的画面", errors.last())
         val keyboard = popup(2, Rect(0, 500, 400, 800)).copy(type = AccessibilityWindowInfo.TYPE_INPUT_METHOD)
         source.items = listOf(window(1), keyboard)
         source.listener!!.onWindowEvent(2, AccessibilityEvent.TYPE_WINDOWS_CHANGED)
         assertEquals("页面被键盘或其他窗口遮挡 · 移开后继续", errors.last())
+    }
+
+    @Test fun fullScreenFallbackHidesOwnControlsUntilCaptureAndMasksSystemBars() {
+        replaceSource {
+            supportsDisplayCapture = true
+            items = emptyList()
+            content = Rect(0, 40, 400, 760)
+            onDisplayCapture = { assertTrue("Our own floating controls must be hidden during capture", overlayHidden) }
+        }
+        assertTrue(source.requests.isEmpty())
+        assertEquals(listOf(true), overlayVisibilityChanges)
+        advance(49)
+        assertTrue(source.displayCallbacks.isEmpty())
+        advance(1)
+        assertEquals(1, source.displayCallbacks.size)
+
+        val screenshot = Bitmap.createBitmap(400, 800, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        val canvas = Canvas(screenshot)
+        val status = Paint().apply { color = Color.RED }
+        canvas.drawRect(0f, 0f, 400f, 40f, status)
+        canvas.drawRect(0f, 760f, 400f, 800f, status)
+        source.displayCallbacks.single()(Result.success(screenshot))
+
+        assertTrue(screenshot.isRecycled)
+        assertEquals(listOf(true, false), overlayVisibilityChanges)
+        assertEquals(listOf(false), overlayHiddenOnDelivery)
+        assertEquals(listOf(Rect(0, 0, 400, 40), Rect(0, 760, 400, 800)), frameOcclusionUpdates.single())
+        val frame = frames.single()
+        assertEquals(Color.rgb(240, 240, 240), frame.getPixel(200, 12))
+        assertEquals(Color.rgb(240, 240, 240), frame.getPixel(200, 790))
+        assertEquals(Color.BLUE, frame.getPixel(200, 400))
+    }
+
+    @Test fun anUnusableThinWindowFrameFallsBackWithoutDeliveringItsPixels() {
+        source.supportsDisplayCapture = true
+        val thin = source.succeed(0, width = 400, height = 36)
+        assertTrue(thin.isRecycled)
+        assertTrue(frames.isEmpty())
+        assertTrue(frameOcclusionUpdates.isEmpty())
+        assertEquals("窗口截图不完整 · 正在读取屏幕画面", errors.last())
+
+        advance(550)
+        assertEquals(listOf(1), source.requests)
+        assertEquals(1, source.displayCallbacks.size)
+        val full = Bitmap.createBitmap(400, 800, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        source.displayCallbacks.single()(Result.success(full))
+        assertTrue(full.isRecycled)
+        assertEquals(1, frames.size)
+        assertEquals(listOf(true, false), overlayVisibilityChanges)
+    }
+
+    @Test fun selectedAppPausesOnSwitchAndRejectsTheOldResultEvenAfterReturning() {
+        val chosen = window(1).copy(packageName = "example.chosen")
+        selectedPackage = chosen.packageName
+        replaceSource {
+            supportsDisplayCapture = true
+            items = listOf(chosen)
+        }
+        source.succeed(0)
+        assertEquals(1, frames.size)
+        advance(500)
+        assertEquals(listOf(1, 1), source.requests)
+        val beforeSwitch = changes
+        source.items = listOf(window(2).copy(packageName = "example.other"))
+        source.listener!!.onWindowEvent(2, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+        assertTrue(changes > beforeSwitch)
+        assertEquals("应用模式已暂停 · 返回选定应用后继续", errors.last())
+        advance(500)
+        assertEquals(listOf(1, 1), source.requests)
+        assertTrue(source.displayCallbacks.isEmpty())
+
+        source.items = listOf(chosen)
+        source.listener!!.onWindowEvent(1, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+        assertTrue(source.succeed(1).isRecycled)
+        assertEquals(1, frames.size)
+        advance(500)
+        assertEquals(listOf(1, 1, 1), source.requests)
+        source.succeed(2)
+        assertEquals(2, frames.size)
+
+        advance(500)
+        source.callbacks[3](Result.failure(CaptureFailure("窗口暂时无法截图", canFallback = true)))
+        advance(550)
+        assertEquals(listOf(1, 1, 1, 1, 1), source.requests)
+        assertTrue(source.displayCallbacks.isEmpty())
+        assertTrue(overlayVisibilityChanges.isEmpty())
+    }
+
+    @Test fun keyboardObstructionDoesNotInvokeTheAvailableDisplayFallback() {
+        replaceSource {
+            supportsDisplayCapture = true
+            val keyboard = popup(2, Rect(0, 550, 400, 800)).copy(type = AccessibilityWindowInfo.TYPE_INPUT_METHOD)
+            items = listOf(window(1), keyboard)
+        }
+        advance(1_000)
+        assertEquals(listOf("页面被键盘或其他窗口遮挡 · 移开后继续"), errors)
+        assertTrue(source.requests.isEmpty())
+        assertTrue(source.displayCallbacks.isEmpty())
+        assertTrue(overlayVisibilityChanges.isEmpty())
+    }
+
+    @Test fun sameAppToolbarCanKeepItsLastGoodWindowButAnotherOwnerCannot() {
+        val main = window(1).copy(packageName = "example.chosen")
+        val chrome = Rect(0, 0, 400, 48)
+        val toolbar = popup(2, chrome, focused = true).copy(packageName = main.packageName)
+        selectedPackage = main.packageName
+        replaceSource {
+            supportsDisplayCapture = true
+            items = listOf(main)
+        }
+        source.succeed(0)
+        assertEquals(1, frames.size)
+
+        source.items = listOf(toolbar)
+        source.listener!!.onWindowEvent(2, AccessibilityEvent.TYPE_WINDOWS_CHANGED)
+        advance(500)
+        assertEquals(listOf(1, 1), source.requests)
+        source.succeed(1)
+        assertEquals(2, frames.size)
+        assertEquals(listOf(chrome), frameOcclusionUpdates.last())
+        assertEquals(Color.rgb(240, 240, 240), frames.last().getPixel(200, 20))
+        assertEquals(Color.WHITE, frames.last().getPixel(200, 300))
+
+        val other = toolbar.copy(packageName = "example.other")
+        source.items = listOf(other)
+        source.listener!!.onWindowEvent(other.id, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+        advance(500)
+        source.items = listOf(other.copy(id = main.id))
+        source.listener!!.onWindowEvent(main.id, AccessibilityEvent.TYPE_WINDOWS_CHANGED)
+        advance(500)
+        assertEquals(listOf(1, 1), source.requests)
+        assertEquals(2, frames.size)
+        assertTrue(source.displayCallbacks.isEmpty())
+    }
+
+    @Test fun keyboardObscuringTheCachedMainWindowDoesNotFallBackThroughItsToolbar() {
+        val main = window(1).copy(packageName = "example.chosen")
+        replaceSource {
+            supportsDisplayCapture = true
+            items = listOf(main)
+        }
+        source.succeed(0)
+        val toolbar = popup(2, Rect(0, 0, 400, 48), focused = true).copy(packageName = main.packageName)
+        val keyboard = popup(3, Rect(0, 550, 400, 800)).copy(type = AccessibilityWindowInfo.TYPE_INPUT_METHOD, layer = 3)
+        source.items = listOf(toolbar, keyboard)
+        source.listener!!.onWindowEvent(keyboard.id, AccessibilityEvent.TYPE_WINDOWS_CHANGED)
+        advance(1_000)
+
+        assertEquals("页面被键盘或其他窗口遮挡 · 移开后继续", errors.last())
+        assertEquals(listOf(1), source.requests)
+        assertTrue(source.displayCallbacks.isEmpty())
     }
 
     @Test fun windowImageKeepsScreenOffsetAndDoesNotStretchIntoSystemBars() {
@@ -279,20 +457,29 @@ class AccessibleCaptureSessionTest {
         override var connected = true
         override var settingsVisible = false
         override var locked = false
+        override var supportsDisplayCapture = false
         var items = listOf(window(1))
+        var content = Rect(0, 0, 400, 800)
         val requests = mutableListOf<Int>()
         val callbacks = mutableListOf<(Result<Bitmap>) -> Unit>()
+        val displayCallbacks = mutableListOf<(Result<Bitmap>) -> Unit>()
+        var onDisplayCapture: () -> Unit = {}
         var listener: ScreenAccessService.Listener? = null
         override fun windows() = items
         override fun displayBounds() = Rect(0, 0, 400, 800)
+        override fun contentBounds(display: Rect) = Rect(content)
         override fun capture(windowId: Int, callback: (Result<Bitmap>) -> Unit) {
             requests += windowId
             callbacks += callback
         }
+        override fun captureDisplay(callback: (Result<Bitmap>) -> Unit) {
+            onDisplayCapture()
+            displayCallbacks += callback
+        }
         override fun addListener(listener: ScreenAccessService.Listener) { this.listener = listener }
         override fun removeListener(listener: ScreenAccessService.Listener) { if (this.listener === listener) this.listener = null }
-        fun succeed(index: Int): Bitmap {
-            val bitmap = Bitmap.createBitmap(400, 800, Bitmap.Config.ARGB_8888)
+        fun succeed(index: Int, width: Int = 400, height: Int = 800): Bitmap {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(Color.WHITE)
             callbacks[index](Result.success(bitmap))
             return bitmap

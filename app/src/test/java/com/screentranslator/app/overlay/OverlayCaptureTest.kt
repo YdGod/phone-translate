@@ -97,6 +97,28 @@ class OverlayCaptureTest {
         }
     }
 
+    @Test fun fullDisplayCaptureTemporarilyHidesOnlyTheTranslationLayerAndBubble() {
+        layer.alpha = .8f
+        layer.visibility = View.INVISIBLE
+        bubble.alpha = .7f
+        bubble.performClick()
+        advanceFrames(100)
+        val menu = windows().single { it !== layer && it !== bubble }
+        val menuAlpha = menu.alpha
+
+        overlay.setDisplayCaptureHidden(true)
+        overlay.setDisplayCaptureHidden(true)
+        assertEquals(0f, layer.alpha, 0f)
+        assertEquals(0f, bubble.alpha, 0f)
+        assertEquals(menuAlpha, menu.alpha, 0f)
+
+        overlay.setDisplayCaptureHidden(false)
+        assertEquals(.8f, layer.alpha, 0f)
+        assertEquals(.7f, bubble.alpha, 0f)
+        assertEquals(View.INVISIBLE, layer.visibility)
+        assertEquals(menuAlpha, menu.alpha, 0f)
+    }
+
     @Test fun steadyTranslationDoesNotHideOrChangePixelsDuringRepeatedStatusUpdates() {
         val screen = layer.context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
         overlay.show(listOf(ScreenText("You aren't signed in", Rect(120, 240, 780, 300),

@@ -29,6 +29,7 @@ import com.screentranslator.app.core.RenderingStatus
 import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.data.captureRegionLabel
 import com.screentranslator.app.ui.AppAppearance
+import com.screentranslator.app.ui.CaptureAppPicker
 import com.screentranslator.app.ui.StyleSurfaces
 import kotlin.math.abs
 
@@ -40,6 +41,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         fun stop()
         fun onPanelChanged(open: Boolean)
         fun onRegionSelected(region: NormalizedCaptureRegion?) = Unit
+        fun onCaptureAppSelected(packageName: String?) = Unit
         fun onOutsideTouch() = Unit
         fun onRenderingSummary(summary: RenderingSummary) = Unit
     }
@@ -72,6 +74,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     private var attached = false
     private var liveStatus: TextView? = null
     private var transcript: Transcript? = null
+    private var displayCaptureAlphas: Pair<Float, Float>? = null
     val renderingSummary: RenderingSummary get() = layer.lastRenderingSummary
     init {
         layer.onRenderingSummaryChanged = { summary ->
@@ -166,7 +169,8 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     }
 
     private fun panelStatus(summary: RenderingSummary) =
-        "$status${summary.statusSuffix}\n翻译范围 · ${captureRegionLabel(settings.captureRegion)}"
+        "$status${summary.statusSuffix}\n截屏模式 · ${CaptureAppPicker.modeLabel(context, settings.captureAppPackage)}" +
+            "\n翻译范围 · ${captureRegionLabel(settings.captureRegion)}"
 
     fun show(items: List<ScreenText>, width: Int, height: Int, region: NormalizedCaptureRegion? = null) {
         blocks = items; sourceW = width; sourceH = height; sourceRegion = region
@@ -184,6 +188,20 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
 
     internal fun setCaptureOcclusion(rectangles: List<Rect>) = layer.setCaptureOcclusion(rectangles)
 
+    internal fun setDisplayCaptureHidden(hidden: Boolean) {
+        if (hidden) {
+            if (displayCaptureAlphas != null) return
+            displayCaptureAlphas = layer.alpha to bubble.alpha
+            layer.alpha = 0f
+            bubble.alpha = 0f
+        } else {
+            val alphas = displayCaptureAlphas ?: return
+            displayCaptureAlphas = null
+            layer.alpha = alphas.first
+            bubble.alpha = alphas.second
+        }
+    }
+
     fun clear() { blocks = emptyList(); layer.clear(); updateTranscript() }
 
     fun showTranslation() {
@@ -199,8 +217,10 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         addHeader(content, "随屏翻", if (auto) "自动翻译" else "手动模式")
         addLiveStatus(content)
         addButton(content, "翻译一次", primary = true) { showTranslation(); closePanel(); callbacks.translateOnce() }
+        addButton(content, "应用模式 · 选择应用") { showCaptureAppPicker() }
+        if (settings.captureAppPackage != null) addButton(content, "切换全屏模式") { selectCaptureApp(null) }
         addButton(content, "框选翻译区域") { showRegionSelector() }
-        if (settings.captureRegion != "full") addButton(content, "恢复全屏") {
+        if (settings.captureRegion != "full") addButton(content, "恢复整幅画面") {
             callbacks.onRegionSelected(null)
             closePanel()
         }
@@ -229,6 +249,24 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         addButton(content, "结束屏幕翻译", quiet = true, destructive = true) { closePanel(); callbacks.stop() }
         addButton(content, "收起", quiet = true) { closePanel() }
         showPanel(content)
+    }
+
+    private fun showCaptureAppPicker() {
+        val content = container()
+        addHeader(content, "选择翻译应用", "应用模式")
+        val selected = settings.captureAppPackage
+        val apps = CaptureAppPicker.apps(context)
+        if (apps.isEmpty()) content.addView(label("没有可选的可启动应用", 13f))
+        for (app in apps) {
+            addButton(content, app.label, primary = app.packageName == selected) { selectCaptureApp(app.packageName) }
+        }
+        addButton(content, "返回", quiet = true) { showMenu() }
+        showPanel(content)
+    }
+
+    private fun selectCaptureApp(packageName: String?) {
+        if (settings.captureAppPackage != packageName) callbacks.onCaptureAppSelected(packageName)
+        closePanel()
     }
 
     private fun showTranscript() {
@@ -419,6 +457,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     fun detach() {
         closeRegionSelector()
         closePanel()
+        setDisplayCaptureHidden(false)
         if (attached) {
             runCatching { wm.removeView(bubble) }; runCatching { wm.removeView(layer) }
             attached = false

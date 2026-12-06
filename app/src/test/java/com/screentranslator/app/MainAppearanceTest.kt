@@ -1,12 +1,19 @@
 package com.screentranslator.app
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.content.pm.ResolveInfo
 import android.graphics.drawable.ColorDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.Button
 import android.widget.Spinner
 import android.widget.Switch
+import com.screentranslator.app.core.NormalizedCaptureRegion
 import com.screentranslator.app.data.AppSettings
 import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.data.TranslationMode
@@ -21,6 +28,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowAlertDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -89,6 +97,56 @@ class MainAppearanceTest {
             assertTrue(visibleThroughParents(field<View>(activity, "saveButton")))
             assertTrue(visibleThroughParents(field<View>(activity, "language")))
             assertFalse(visibleThroughParents(field<View>(activity, "endpoint")))
+        }
+    }
+
+    @Test fun selectingAnAppAndReturningToFullScreenKeepsTheSavedCrop() {
+        val app = RuntimeEnvironment.getApplication()
+        val packageName = "com.example.mangareader"
+        val appLabel = "漫画测试应用"
+        val manager = shadowOf(app.packageManager)
+        val appInfo = ApplicationInfo().apply { this.packageName = packageName; nonLocalizedLabel = appLabel }
+        manager.installPackage(PackageInfo().apply { this.packageName = packageName; applicationInfo = appInfo })
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        manager.addResolveInfoForIntent(launcher, ResolveInfo().apply {
+            activityInfo = ActivityInfo().apply {
+                this.packageName = packageName
+                name = "$packageName.ReaderActivity"
+                applicationInfo = appInfo
+            }
+        })
+        val repository = SettingsRepository(app)
+        val crop = NormalizedCaptureRegion(.16f, .18f, .82f, .79f).encode()
+        repository.captureRegion = crop
+
+        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+            val activity = controller.setup().get()
+            showPage(activity, 2)
+            val picker = field<Button>(activity, "captureAppButton")
+            assertEquals("全屏模式", picker.text.toString())
+            picker.performClick()
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val adapter = dialog.listView.adapter
+            val index = (0 until adapter.count).single { adapter.getItem(it).toString() == "应用模式 · $appLabel" }
+            shadowOf(dialog).clickOnItem(index)
+            assertEquals("应用模式 · $appLabel", picker.text.toString())
+            assertEquals(packageName, collect(activity).captureAppPackage)
+            repository.save(collect(activity))
+            assertEquals(packageName, repository.load().captureAppPackage)
+            assertEquals(crop, repository.captureRegion)
+        }
+
+        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+            val activity = controller.setup().get()
+            showPage(activity, 2)
+            val picker = field<Button>(activity, "captureAppButton")
+            assertEquals("应用模式 · $appLabel", picker.text.toString())
+            picker.performClick()
+            shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(0)
+            assertEquals("全屏模式", picker.text.toString())
+            repository.save(collect(activity))
+            assertNull(repository.load().captureAppPackage)
+            assertEquals(crop, repository.captureRegion)
         }
     }
 

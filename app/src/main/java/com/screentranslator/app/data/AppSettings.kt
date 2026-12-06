@@ -3,7 +3,7 @@ package com.screentranslator.app.data
 import com.screentranslator.app.core.NormalizedCaptureRegion
 
 internal val captureRegionPresets = mapOf(
-    "full" to "整个应用画面",
+    "full" to "整幅画面",
     "center" to "画面中部",
     "bottom" to "画面下部",
 )
@@ -36,6 +36,7 @@ data class AppSettings(
     val stableDelayMs: Long = 650L,
     val region: String = "full",
     val translationMode: TranslationMode = TranslationMode.FIREFOX,
+    val captureAppPackage: String? = null,
 ) {
     val requiresApiCredentials: Boolean get() = translationMode == TranslationMode.AI
 

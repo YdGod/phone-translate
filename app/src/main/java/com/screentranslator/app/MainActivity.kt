@@ -44,6 +44,7 @@ import com.screentranslator.app.core.NormalizedCaptureRegion
 import com.screentranslator.app.data.captureRegionLabel
 import com.screentranslator.app.data.captureRegionPresets
 import com.screentranslator.app.ui.AppAppearance
+import com.screentranslator.app.ui.CaptureAppPicker
 import com.screentranslator.app.ui.StyleSurfaces
 import com.screentranslator.app.voice.SpeechLanguage
 import kotlinx.coroutines.CancellationException
@@ -75,6 +76,8 @@ class MainActivity : Activity() {
     private lateinit var downloadModel: Button
     private lateinit var importModel: Button
     private val hunyuanModel by lazy { HunyuanModel(this) }
+    private lateinit var captureAppButton: Button
+    private var selectedCaptureApp: String? = null
     private lateinit var region: Spinner
     private lateinit var automatic: Switch
     private lateinit var blackPanel: Switch
@@ -335,6 +338,10 @@ class MainActivity : Activity() {
         }
         reading.addView(blackPanel, layout())
         reading.addView(label("用半透明黑底和白字显示译文。", 12f, secondary), layout(bottom = 14))
+        reading.addView(label("截屏模式", 13f, foreground, true), layout())
+        captureAppButton = button("") { showCaptureAppPicker() }
+        selectCaptureApp(settings.captureAppPackage)
+        reading.addView(captureAppButton, layout(top = 5, bottom = 12))
         regions = regionOptions(settings.region)
         region = spinner(reading, "翻译范围", regions.map(::captureRegionLabel), regions.indexOf(settings.region))
         delayLabel = label("", 13f, secondary)
@@ -407,7 +414,7 @@ class MainActivity : Activity() {
 
     private fun showUsageGuide() {
         AlertDialog.Builder(this).setTitle("关于随屏翻")
-            .setMessage("在「翻译」选择模式和目标语言。Firefox 已内置日语和英语译中文。混元可在「服务」从魔搭下载或导入本地模型。AI 翻译在「服务」配置接口和模型。\n\n「原文语言」默认自动检测拉丁字母和中日韩文字。知道原文语言时，可直接选择对应选项，减少识别耗时。\n\n首次使用需要开启悬浮窗和随屏翻无障碍服务。默认翻译整个应用画面。点右侧小球的「框选翻译区域」，可以移动或缩放选框，也可以在菜单中恢复全屏。\n\n截图在本地识别。AI 模式把识别文字发给所选接口，两个离线模式都在本机翻译。银行等受保护页面可能无法翻译。")
+            .setMessage("在「翻译」选择模式和目标语言。Firefox 已内置日语和英语译中文。混元可在「服务」从魔搭下载或导入本地模型。AI 翻译在「服务」配置接口和模型。\n\n「原文语言」默认自动检测拉丁字母和中日韩文字。知道原文语言时，可直接选择对应选项，减少识别耗时。\n\n首次使用需要开启悬浮窗和随屏翻无障碍服务。全屏模式随前台应用切换，应用模式只翻译所选应用。两种模式都可以翻译整幅画面，也可以通过小球框选区域。\n\n截图在本地识别。AI 模式把识别文字发给所选接口，两个离线模式都在本机翻译。银行等受保护页面可能无法翻译。")
             .setPositiveButton("知道了", null).show()
     }
 
@@ -433,7 +440,26 @@ class MainActivity : Activity() {
         stableDelayMs = (delay.progress + 350).toLong(),
         region = regions[region.selectedItemPosition.coerceAtLeast(0)],
         translationMode = selectedTranslationMode(),
+        captureAppPackage = selectedCaptureApp,
     )
+
+    private fun selectCaptureApp(packageName: String?) {
+        selectedCaptureApp = packageName
+        captureAppButton.text = CaptureAppPicker.modeLabel(this, packageName)
+    }
+
+    private fun showCaptureAppPicker() {
+        val apps = CaptureAppPicker.apps(this)
+        val labels = (listOf("全屏模式") + apps.map { "应用模式 · ${it.label}" }).toTypedArray()
+        val selected = if (selectedCaptureApp == null) 0 else apps.indexOfFirst { it.packageName == selectedCaptureApp }
+            .let { if (it < 0) -1 else it + 1 }
+        AlertDialog.Builder(this).setTitle("截屏模式")
+            .setSingleChoiceItems(labels, selected) { dialog, index ->
+                selectCaptureApp(apps.getOrNull(index - 1)?.packageName)
+                dialog.dismiss()
+            }
+            .setNegativeButton("取消", null).show()
+    }
 
     private fun selectedTranslationMode() = TranslationMode.entries[translationMode.selectedItemPosition.coerceAtLeast(0)]
 
@@ -690,6 +716,7 @@ class MainActivity : Activity() {
     private fun handleCaptureRequest(request: Intent) {
         request.action = null
         selectCaptureRegion(repository.captureRegion)
+        selectCaptureApp(repository.captureAppPackage)
         beginStart()
     }
 
@@ -789,7 +816,9 @@ class MainActivity : Activity() {
         capturePending = true
         try {
             startForegroundService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_START))
-            toast("翻译已开启。打开要阅读的应用，停止滚动后即可翻译。")
+            val targetApp = repository.captureAppPackage
+            toast(if (targetApp == null) "全屏模式已开启。打开要阅读的应用后即可翻译。"
+                else "应用模式已开启。请打开${CaptureAppPicker.appLabel(this, targetApp)}。")
             moveTaskToBack(true)
         } catch (_: Exception) {
             toast("启动失败，请确认随屏翻无障碍服务已开启后重试。")
@@ -885,13 +914,18 @@ class MainActivity : Activity() {
         leavingForSystemUi = false
         if (!VoiceTranslationService.running) BubbleService.hide(this)
         blackPanel.isChecked = repository.blackPanelEmbedding
-        // Sync floating-menu range changes independently of drafts in unrelated settings.
+        // Sync floating-menu capture changes independently of drafts in unrelated settings.
         val draft = collectSettings()
         val pristine = draft == loadedSettings
         val savedRegion = repository.captureRegion
         if (draft.region == loadedSettings.region && draft.region != savedRegion) {
             selectCaptureRegion(savedRegion)
             loadedSettings = loadedSettings.copy(region = savedRegion)
+        }
+        val savedApp = repository.captureAppPackage
+        if (draft.captureAppPackage == loadedSettings.captureAppPackage && draft.captureAppPackage != savedApp) {
+            selectCaptureApp(savedApp)
+            loadedSettings = loadedSettings.copy(captureAppPackage = savedApp)
         }
         if (pristine) {
             runCatching { repository.load() }.getOrNull()?.let { saved ->
@@ -903,6 +937,7 @@ class MainActivity : Activity() {
                     language.setSelection(languages.indexOf(saved.targetLanguage).coerceAtLeast(0))
                     translationMode.setSelection(saved.translationMode.ordinal)
                     selectCaptureRegion(saved.region)
+                    selectCaptureApp(saved.captureAppPackage)
                     automatic.isChecked = saved.autoTranslate
                     delay.progress = (saved.stableDelayMs.toInt() - 350).coerceIn(0, 1150)
                     loadedSettings = saved

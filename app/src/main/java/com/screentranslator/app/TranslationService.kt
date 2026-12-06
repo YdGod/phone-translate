@@ -116,7 +116,10 @@ class TranslationService : Service(), OverlayController.Callbacks {
                         { failAndStop("随屏翻无障碍服务已断开，请重新开启") },
                         shouldInvalidateOnTargetScroll = { NormalizedCaptureRegion.decode(config.region) == null },
                         onOcclusionChanged = overlays::setCaptureOcclusion,
-                        onFrameOcclusion = { frameOcclusion = it })
+                        onFrameOcclusion = { frameOcclusion = it },
+                        selectedApp = { repository.captureAppPackage },
+                        mayCaptureDisplay = { !panelOpen && !destroyed && !MainActivity.isSettingsVisible },
+                        hideForDisplayCapture = overlays::setDisplayCaptureHidden)
                     isRunning = true
                     capture!!.start()
                     stopService(Intent(this, VoiceTranslationService::class.java))
@@ -169,10 +172,10 @@ class TranslationService : Service(), OverlayController.Callbacks {
             val updated = repository.load()
             if (updated != config) {
                 if (updated.translationMode != config.translationMode) offlineClient.close()
-                val regionChanged = updated.region != config.region
+                val captureChanged = updated.region != config.region || updated.captureAppPackage != config.captureAppPackage
                 config = updated
                 cache.clear()
-                invalidatePage(dropFrame = regionChanged)
+                invalidatePage(dropFrame = captureChanged)
                 setStatus(if (config.autoTranslate) "自动翻译已开启" else "手动模式 · 点小球翻译")
             }
         }
@@ -403,6 +406,16 @@ class TranslationService : Service(), OverlayController.Callbacks {
         }
         if (region != null) overlays.showTranslation()
         setStatus("已切换为${captureRegionLabel(mode)} · $state")
+    }
+
+    override fun onCaptureAppSelected(packageName: String?) {
+        if (destroyed || repository.captureAppPackage == packageName) return
+        repository.captureAppPackage = packageName
+        config = config.copy(captureAppPackage = packageName)
+        invalidatePage(dropFrame = true)
+        manualRequested = !config.autoTranslate
+        manualAfterFrame = cleanFrames
+        setStatus(if (packageName == null) "已切换到全屏模式" else "已切换到应用模式 · 等待选定应用的画面")
     }
 
     override fun openSettings() {

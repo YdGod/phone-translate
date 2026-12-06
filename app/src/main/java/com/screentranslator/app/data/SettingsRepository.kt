@@ -23,6 +23,10 @@ class SettingsRepository(context: Context) {
         get() = preferences.getString("region", "full").orEmpty()
         set(region) { preferences.edit().putString("region", region).apply() }
 
+    var captureAppPackage: String?
+        get() = preferences.getString(CAPTURE_APP_PACKAGE, null)?.takeIf(String::isNotBlank)
+        set(packageName) { preferences.edit().putString(CAPTURE_APP_PACKAGE, packageName?.takeIf(String::isNotBlank)).apply() }
+
     fun setAutoTranslate(enabled: Boolean) {
         preferences.edit().putBoolean("auto_translate", enabled).apply()
     }
@@ -58,6 +62,7 @@ class SettingsRepository(context: Context) {
             stableDelayMs = preferences.getLong("stable_delay_ms", 650L).coerceIn(350L, 3000L),
             region = captureRegion,
             translationMode = mode,
+            captureAppPackage = captureAppPackage,
         )
     }
 
@@ -82,6 +87,7 @@ class SettingsRepository(context: Context) {
             .putBoolean("auto_translate", settings.autoTranslate)
             .putLong("stable_delay_ms", settings.stableDelayMs.coerceIn(350L, 3000L))
             .putString("region", settings.region)
+            .putString(CAPTURE_APP_PACKAGE, settings.captureAppPackage?.takeIf(String::isNotBlank))
             .commit()
         if (!saved) throw IllegalStateException("保存失败，请检查设备存储空间后重试。")
         credentialReadFailed = false
@@ -125,6 +131,7 @@ class SettingsRepository(context: Context) {
     }
 
     private companion object {
+        const val CAPTURE_APP_PACKAGE = "capture_app_package"
         const val KEY_ALIAS = "screen_translator_api_key_v1"
         val keyLock = Any()
     }
