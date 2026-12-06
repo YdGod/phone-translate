@@ -261,6 +261,7 @@ class VoiceTranslationService : Service() {
         // Keep the prior screen session until the new recognizer and its overlay are ready.
         stopService(Intent(this, TranslationService::class.java))
         if (!TranslationService.isRunning) BubbleService.show(this)
+        listening = true
         publishStatus(message)
     }
 
@@ -349,6 +350,7 @@ class VoiceTranslationService : Service() {
 
     override fun onDestroy() {
         val wasRunning = running
+        listening = false
         running = false
         scope.cancel()
         runCatching { recorder?.stop() } // Unblock the audio thread, which owns release().
@@ -380,6 +382,8 @@ class VoiceTranslationService : Service() {
         private const val CAPTION_CHECK_INTERVAL = 150L
 
         @Volatile var running = false
+            private set
+        @Volatile var listening = false
             private set
         @Volatile var statusText = "未开启"
             private set

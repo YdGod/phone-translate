@@ -93,6 +93,10 @@ class MainActivity : Activity() {
     private lateinit var delay: SeekBar
     private lateinit var delayLabel: TextView
     private lateinit var connectionStatus: TextView
+    private lateinit var settingsTitle: TextView
+    private lateinit var sessionCard: LinearLayout
+    private lateinit var sourceColumn: LinearLayout
+    private lateinit var screenAutomation: LinearLayout
     private lateinit var sessionStatus: TextView
     private lateinit var sessionBadge: TextView
     private lateinit var sessionTitle: TextView
@@ -120,6 +124,7 @@ class MainActivity : Activity() {
     private var captureAfterPermissions: ScreenCaptureMode? = null
     private var awaitingAppCapture = false
     private var appCapturePickerPackage: String? = null
+    private var screenSettingsDialog: AlertDialog? = null
     private var leavingForSystemUi = false
     private var closingApp = false
     private var settingsVisit = 0
@@ -147,12 +152,12 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        awaitingAppCapture = savedInstanceState?.getBoolean(STATE_AWAITING_APP_CAPTURE) == true
-        appCapturePickerPackage = savedInstanceState?.getString(STATE_APP_CAPTURE_PICKER_PACKAGE)
+        awaitingAppCapture = !returnsToVoiceSetup && savedInstanceState?.getBoolean(STATE_AWAITING_APP_CAPTURE) == true
+        appCapturePickerPackage = if (awaitingAppCapture) savedInstanceState?.getString(STATE_APP_CAPTURE_PICKER_PACKAGE) else null
         capturePending = awaitingAppCapture
         repository = SettingsRepository(this)
         val retained = lastNonConfigurationInstance as? Draft
-        selectedPage = retained?.page ?: 0
+        selectedPage = retained?.page ?: if (returnsToVoiceSetup && intent.getBooleanExtra(EXTRA_VOICE_SERVICES_PAGE, false)) 1 else 0
         val settings = retained?.settings ?: runCatching {
             repository.load()
         }.getOrElse {
@@ -176,10 +181,12 @@ class MainActivity : Activity() {
         }
         window.decorView.post {
             if (isFinishing || isDestroyed) return@post
-            if (intent.action == ACTION_REQUEST_CAPTURE || intent.action == ACTION_REQUEST_APP_CAPTURE) {
-                handleCaptureRequest(intent)
-            } else if (intent.action == ACTION_OPEN_VOICE_SETTINGS) {
+            if (intent.action == ACTION_OPEN_VOICE_SETTINGS) {
                 showVoiceTranslationSettings(intent)
+            } else if (returnsToVoiceSetup) {
+                return@post
+            } else if (intent.action == ACTION_REQUEST_CAPTURE || intent.action == ACTION_REQUEST_APP_CAPTURE) {
+                handleCaptureRequest(intent)
             } else if (!flow.getBoolean("onboarding_seen", false)) {
                 flow.edit().putBoolean("onboarding_seen", true).apply()
                 requestFloatingPermissions()
@@ -200,10 +207,11 @@ class MainActivity : Activity() {
             insets
         }
         shell.requestApplyInsets()
-        shell.addView(label("随屏翻", 27f, foreground, true).apply {
+        settingsTitle = label("随屏翻", 27f, foreground, true).apply {
             setPadding(dp(22), dp(9), dp(22), dp(8))
             isAccessibilityHeading = true
-        }, layout())
+        }
+        shell.addView(settingsTitle, layout())
         val navigation = row().apply {
             setPadding(dp(4), dp(4), dp(4), dp(4))
             background = rounded(appearance.surface, 12)
@@ -227,7 +235,7 @@ class MainActivity : Activity() {
             return body
         }
         val home = page()
-        val sessionCard = card(home, inset = 12)
+        sessionCard = card(home, inset = 12)
         val sessionHeader = row().apply {
             setPaddingRelative(dp(12), dp(5), dp(4), dp(5))
             background = rounded(appearance.accentSurface, 10, appearance.accentBorder)
@@ -272,7 +280,7 @@ class MainActivity : Activity() {
         }, layout(top = 10))
         val languageCard = card(home)
         val languageRow = row().apply { gravity = Gravity.TOP }
-        val sourceColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sourceColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val targetColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         languageRow.addView(sourceColumn, weighted())
         languageRow.addView(targetColumn, weighted(left = 8))
@@ -281,12 +289,13 @@ class MainActivity : Activity() {
             sourceScripts.indexOf(settings.ocrScript))
         language = spinner(targetColumn, "翻译成", languages, languages.indexOf(settings.targetLanguage))
         translationMode = spinner(languageCard, "翻译模式", TranslationMode.entries.map { it.label }, settings.translationMode.ordinal)
-        languageCard.addView(View(this).apply { setBackgroundColor(borderColor) },
+        screenAutomation = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        languageCard.addView(screenAutomation, layout())
+        screenAutomation.addView(View(this).apply { setBackgroundColor(borderColor) },
             LinearLayout.LayoutParams(-1, dp(1).coerceAtLeast(1)).apply { topMargin = dp(14); bottomMargin = dp(8) })
-        val automaticCard = languageCard
         automatic = preferenceSwitch("停止滚动后自动翻译", settings.autoTranslate)
-        automaticCard.addView(automatic, layout())
-        automaticCard.addView(label("滑动时收起译文，停下后继续阅读。", 12f, secondary), layout(top = 3))
+        screenAutomation.addView(automatic, layout())
+        screenAutomation.addView(label("滑动时收起译文，停下后继续阅读。", 12f, secondary), layout(top = 3))
 
         val service = page()
         service.addView(label("翻译服务", 22f, foreground, true), layout(top = 2, bottom = 16))
@@ -408,17 +417,30 @@ class MainActivity : Activity() {
         more.addView(button("关闭悬浮球并完全退出") { exitApplication() }.apply { setTextColor(errorColor) }, layout(bottom = 12))
         // Reading and permission pages also change settings; saving stays reachable on every page.
         shell.addView(saveButton, layout(top = 8, bottom = 12).apply { leftMargin = dp(22); rightMargin = dp(22) })
-        showPage(selectedPage)
+        showSettingsScope(selectedPage)
+    }
+
+    private fun showSettingsScope(page: Int) {
+        val voiceSettings = returnsToVoiceSetup
+        val screenVisibility = if (voiceSettings) View.GONE else View.VISIBLE
+        settingsTitle.text = if (voiceSettings) "语音翻译设置" else "随屏翻"
+        sessionCard.visibility = screenVisibility
+        sourceColumn.visibility = screenVisibility
+        screenAutomation.visibility = screenVisibility
+        pageButtons.last().visibility = screenVisibility
+        saveButton.text = if (voiceSettings) "保存并返回" else "保存设置"
+        showPage(page)
         refreshSessionState()
     }
 
     private fun showPage(index: Int) {
-        if (index != selectedPage) {
+        val page = index.coerceIn(0, if (returnsToVoiceSetup) 1 else pages.lastIndex)
+        if (page != selectedPage) {
             currentFocus?.clearFocus()
             getSystemService(android.view.inputmethod.InputMethodManager::class.java)
                 .hideSoftInputFromWindow(window.decorView.windowToken, 0)
         }
-        selectedPage = index.coerceIn(0, pages.lastIndex.coerceAtLeast(0))
+        selectedPage = page
         pages.forEachIndexed { i, view -> view.visibility = if (i == selectedPage) View.VISIBLE else View.GONE }
         pageButtons.forEachIndexed { i, view ->
             val selected = i == selectedPage
@@ -514,7 +536,8 @@ class MainActivity : Activity() {
     }
 
     private fun showCaptureAppPicker() {
-        AlertDialog.Builder(this).setTitle("截屏模式")
+        if (returnsToVoiceSetup) return
+        screenSettingsDialog = AlertDialog.Builder(this).setTitle("截屏模式")
             .setSingleChoiceItems(arrayOf("全屏模式", "应用模式 · 在系统对话框中选择单个应用"),
                 if (selectedCaptureApp == null) 0 else 1) { dialog, index ->
                 dialog.dismiss()
@@ -632,7 +655,13 @@ class MainActivity : Activity() {
             }
             return
         }
-        val config = collectSettings()
+        val config = collectSettings().copy(
+            ocrScript = loadedSettings.ocrScript,
+            autoTranslate = loadedSettings.autoTranslate,
+            stableDelayMs = loadedSettings.stableDelayMs,
+            region = repository.captureRegion,
+            captureAppPackage = repository.captureAppPackage,
+        )
         val source = SpeechLanguage.fromCode(intent.getStringExtra(EXTRA_VOICE_SOURCE_LANGUAGE))
         val needsTranslation = source?.code != LanguageCatalog.tagFor(config.targetLanguage)
         if (needsTranslation && config.translationMode == TranslationMode.FIREFOX &&
@@ -642,7 +671,7 @@ class MainActivity : Activity() {
             return
         }
         val visit = settingsVisit
-        saveSettings(requireCredentials = needsTranslation, allowVoiceTranscriptTarget = true) { returnToVoiceSetup(visit) }
+        saveSettings(requireCredentials = needsTranslation, allowVoiceTranscriptTarget = true, draft = config) { returnToVoiceSetup(visit) }
     }
 
     private fun returnToVoiceSetup(visit: Int) {
@@ -740,7 +769,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_APP_CAPTURE) {
-            if (!awaitingAppCapture) return
+            if (returnsToVoiceSetup || !awaitingAppCapture) return
             awaitingAppCapture = false
             capturePending = false
             leavingForSystemUi = false
@@ -796,6 +825,7 @@ class MainActivity : Activity() {
     }
 
     private fun selectFullScreenCapture() {
+        if (returnsToVoiceSetup) return
         val previous = repository.captureAppPackage
         if (!TranslationService.isRunning || previous == null) {
             selectCaptureApp(null)
@@ -804,6 +834,7 @@ class MainActivity : Activity() {
         val visit = settingsVisit
         saveSettings(requireCredentials = true, allowVoiceTranscriptTarget = false,
             draft = collectSettings().copy(captureAppPackage = previous)) {
+            if (returnsToVoiceSetup) return@saveSettings
             if (TranslationService.isRunning) {
                 try {
                     startService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_START))
@@ -818,19 +849,20 @@ class MainActivity : Activity() {
     private fun beginStart() = beginStart(if (selectedCaptureApp == null) ScreenCaptureMode.FULL else ScreenCaptureMode.APP)
 
     private fun beginStart(mode: ScreenCaptureMode) {
-        if (capturePending || busy || captureAfterPermissions != null ||
+        if (returnsToVoiceSetup || capturePending || busy || captureAfterPermissions != null ||
             (mode == ScreenCaptureMode.FULL && TranslationService.isRunning)) return
         // The selected application is committed only after the service verifies the system grant.
         if (mode == ScreenCaptureMode.APP) selectCaptureApp(repository.captureAppPackage)
         val visit = settingsVisit
         saveSettings(requireCredentials = true) {
-            if (visit != settingsVisit || !isSettingsVisible || isFinishing || isDestroyed) return@saveSettings
+            if (visit != settingsVisit || returnsToVoiceSetup || !isSettingsVisible || isFinishing || isDestroyed) return@saveSettings
             captureAfterPermissions = mode
             requestOverlayPermission()
         }
     }
 
     private fun handleCaptureRequest(request: Intent) {
+        if (returnsToVoiceSetup) return
         val requestApp = request.action == ACTION_REQUEST_APP_CAPTURE
         request.action = null
         selectCaptureRegion(repository.captureRegion)
@@ -849,8 +881,19 @@ class MainActivity : Activity() {
 
     private fun showVoiceTranslationSettings(request: Intent) {
         request.action = null
-        saveButton.text = if (returnsToVoiceSetup) "保存并返回" else "保存设置"
-        showPage(if (request.getBooleanExtra(EXTRA_VOICE_SERVICES_PAGE, false)) 1 else 0)
+        if (returnsToVoiceSetup) {
+            settingsVisit++
+            awaitingOverlay = false
+            awaitingAccess = false
+            captureAfterPermissions = null
+            awaitingAppCapture = false
+            appCapturePickerPackage = null
+            capturePending = false
+            leavingForSystemUi = false
+            screenSettingsDialog?.dismiss()
+            screenSettingsDialog = null
+        }
+        showSettingsScope(if (request.getBooleanExtra(EXTRA_VOICE_SERVICES_PAGE, false)) 1 else 0)
     }
 
     private fun requestFloatingPermissions() {
@@ -859,8 +902,9 @@ class MainActivity : Activity() {
     }
 
     private fun requestOverlayPermission() {
+        if (returnsToVoiceSetup) return
         if (!Settings.canDrawOverlays(this)) {
-            AlertDialog.Builder(this)
+            screenSettingsDialog = AlertDialog.Builder(this)
                 .setTitle("先开启悬浮球权限")
                 .setMessage("允许「显示在其他应用上层」后，离开配置界面，手机右侧会保留一个小圆球。\n\n目前只申请悬浮窗和通知；开始翻译时会引导开启随屏翻无障碍服务。你也可以先跳过，继续配置。")
                 .setPositiveButton("去设置") { _, _ ->
@@ -894,7 +938,7 @@ class MainActivity : Activity() {
     }
 
     private fun finishPermissionGuide() {
-        if (!Settings.canDrawOverlays(this)) return
+        if (returnsToVoiceSetup || !Settings.canDrawOverlays(this)) return
         flow.edit().putBoolean("bubble_enabled", true).apply()
         refreshSessionState()
         if (captureAfterPermissions != null) {
@@ -908,7 +952,7 @@ class MainActivity : Activity() {
         if (capturePending || isFinishing ||
             (captureAfterPermissions != ScreenCaptureMode.APP && TranslationService.isRunning)) return
         if (ScreenAccessService.instance != null) { startWindowTranslation(); return }
-        AlertDialog.Builder(this)
+        screenSettingsDialog = AlertDialog.Builder(this)
             .setTitle("开启随屏翻无障碍服务")
             .setMessage(
                 "为避免原文虚影和译文闪动，需要你手动开启「随屏翻 · 屏幕翻译」无障碍服务。\n\n" +
@@ -936,7 +980,7 @@ class MainActivity : Activity() {
         awaitingAccess = false
         val mode = captureAfterPermissions ?: ScreenCaptureMode.FULL
         captureAfterPermissions = null
-        if (ScreenAccessService.instance == null || capturePending || isFinishing) return
+        if (returnsToVoiceSetup || ScreenAccessService.instance == null || capturePending || isFinishing) return
         if (mode == ScreenCaptureMode.APP) {
             requestSystemAppCapture()
             return
@@ -987,8 +1031,8 @@ class MainActivity : Activity() {
 
     private fun stopTranslation() {
         when {
-            TranslationService.isRunning -> startService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_STOP))
             VoiceTranslationService.running -> stopService(Intent(this, VoiceTranslationService::class.java))
+            TranslationService.isRunning -> startService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_STOP))
             else -> {
                 refreshSessionState()
                 return
@@ -1026,8 +1070,8 @@ class MainActivity : Activity() {
             else -> "未开启"
         }
         sessionStatus.text = when {
-            running -> TranslationService.statusText
             voiceRunning -> VoiceTranslationService.statusText.ifBlank { "正在听取声音并显示翻译字幕。" }
+            running -> TranslationService.statusText
             capturePending -> "正在启动屏幕翻译…"
             !Settings.canDrawOverlays(this) -> "请先开启悬浮窗权限。"
             configurationHint != null -> configurationHint
@@ -1122,8 +1166,8 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (returnsToVoiceSetup && intent.action != ACTION_REQUEST_CAPTURE && intent.action != ACTION_REQUEST_APP_CAPTURE &&
-            intent.action != ACTION_OPEN_VOICE_SETTINGS) return
+        if (returnsToVoiceSetup && (intent.action != ACTION_OPEN_VOICE_SETTINGS ||
+                !intent.getBooleanExtra(EXTRA_RETURN_TO_VOICE_SETUP, false))) return
         setIntent(intent)
         if (intent.action == ACTION_REQUEST_CAPTURE || intent.action == ACTION_REQUEST_APP_CAPTURE) {
             window.decorView.post { if (!isFinishing && !isDestroyed) handleCaptureRequest(intent) }

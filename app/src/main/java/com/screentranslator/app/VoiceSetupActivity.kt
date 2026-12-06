@@ -24,6 +24,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.screentranslator.app.data.AppSettings
 import com.screentranslator.app.data.HunyuanModel
 import com.screentranslator.app.data.LanguageCatalog
@@ -53,7 +54,6 @@ class VoiceSetupActivity : Activity() {
         OVERLAY, RECORD_AUDIO, PROJECTION, SERVICE,
     }
     private data class SettingsIssue(val message: String, val servicePage: Boolean = false)
-    private data class PendingCapture(val projectionResult: Intent?)
 
     private val appearance = AppAppearance
     private val speechSupported = Process.is64Bit()
@@ -77,7 +77,6 @@ class VoiceSetupActivity : Activity() {
     private var settings: AppSettings? = null
     private var step = StartStep.NONE
     private var resumed = false
-    private var pendingCapture: PendingCapture? = null
     private var downloadJob: Job? = null
     private var downloadStatus: String? = null
     private var downloadFailed = false
@@ -91,8 +90,12 @@ class VoiceSetupActivity : Activity() {
     }
     private val voiceStatus = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (step == StartStep.SERVICE && VoiceTranslationService.running) leaveForCaption()
-            else refresh()
+            when {
+                step == StartStep.SERVICE && VoiceTranslationService.listening -> leaveForCaption()
+                step == StartStep.SERVICE && !VoiceTranslationService.running ->
+                    showStartError("语音翻译未能启动，请检查音源和模型后重试。")
+                resumed -> refresh()
+            }
         }
     }
 
@@ -105,16 +108,10 @@ class VoiceSetupActivity : Activity() {
             ?: SoundSource.MICROPHONE
         step = StartStep.entries.firstOrNull { it.name == savedInstanceState?.getString("step") } ?: StartStep.NONE
         readStartRequest(intent)
-        if (savedInstanceState?.getBoolean("awaiting_window_focus") == true) {
-            pendingCapture = PendingCapture(savedInstanceState.getParcelable("projection_result", Intent::class.java))
-        }
         if (savedInstanceState?.getBoolean("download_in_progress") == true) downloadStatus = "模型准备已暂停，可以继续。"
         window.setDecorFitsSystemWindows(false)
         buildUi()
-    }
-
-    override fun onStart() {
-        super.onStart()
+        // The system picker may open the chosen app before it delivers its authorization result.
         registerReceiver(voiceStatus, IntentFilter(VoiceTranslationService.ACTION_STATUS_CHANGED), Context.RECEIVER_NOT_EXPORTED)
     }
 
@@ -123,11 +120,11 @@ class VoiceSetupActivity : Activity() {
         resumed = true
         settings = runCatching { repository.load() }.getOrNull()
         if (step == StartStep.SERVICE) {
-            if (VoiceTranslationService.running) {
+            if (VoiceTranslationService.listening) {
                 leaveForCaption()
                 return
             }
-            if (pendingCapture == null) {
+            if (!VoiceTranslationService.running) {
                 start.removeCallbacks(startTimeout)
                 start.postDelayed(startTimeout, 8_000L)
             }
@@ -138,16 +135,10 @@ class VoiceSetupActivity : Activity() {
 
     override fun onPause() {
         resumed = false
-        if (!isChangingConfigurations && (step == StartStep.START_WHEN_VISIBLE || step == StartStep.NEEDS_SETTINGS || pendingCapture != null)) {
-            pendingCapture = null
+        if (!isChangingConfigurations && (step == StartStep.START_WHEN_VISIBLE || step == StartStep.NEEDS_SETTINGS)) {
             step = StartStep.NONE
         }
         super.onPause()
-    }
-
-    override fun onStop() {
-        unregisterReceiver(voiceStatus)
-        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -155,10 +146,6 @@ class VoiceSetupActivity : Activity() {
         outState.putString("source", soundSource.name)
         outState.putString("step", step.name)
         outState.putBoolean("download_in_progress", downloadJob != null)
-        pendingCapture?.let {
-            outState.putBoolean("awaiting_window_focus", true)
-            outState.putParcelable("projection_result", it.projectionResult)
-        }
         super.onSaveInstanceState(outState)
     }
 
@@ -178,6 +165,7 @@ class VoiceSetupActivity : Activity() {
 
     override fun onDestroy() {
         start.removeCallbacks(startTimeout)
+        unregisterReceiver(voiceStatus)
         scope.cancel()
         super.onDestroy()
     }
@@ -326,7 +314,7 @@ class VoiceSetupActivity : Activity() {
         val editable = speechSupported && isSetupEditable() && downloadJob == null
         languageButtons.forEach { (option, view) -> updateChoice(view, option == language, editable) }
         sourceButtons.forEach { (option, view) -> updateChoice(view, option == soundSource, editable) }
-        sourceHint.text = if (soundSource == SoundSource.PLAYBACK) "仅听取允许录制的应用播放声音。"
+        sourceHint.text = if (soundSource == SoundSource.PLAYBACK) "通过系统共享授权听取允许录制的应用播放声音。"
             else "听取手机周围的声音。"
         renderModel()
         val config = settings
@@ -426,11 +414,6 @@ class VoiceSetupActivity : Activity() {
 
     private fun continueWhenVisible() {
         if (!hasVisibleWindow()) return
-        pendingCapture?.let {
-            pendingCapture = null
-            startVoice(it.projectionResult)
-            return
-        }
         if (step != StartStep.START_WHEN_VISIBLE) return
         step = StartStep.NONE
         if (!speechSupported || VoiceTranslationService.running || downloadJob != null || !models.isInstalled(language)) {
@@ -496,6 +479,7 @@ class VoiceSetupActivity : Activity() {
         refresh()
         runCatching {
             val projection = getSystemService(MediaProjectionManager::class.java)
+            Toast.makeText(this, "系统共享授权用来听取播放声音。", Toast.LENGTH_SHORT).show()
             startActivityForResult(projection.createScreenCaptureIntent(), REQUEST_PROJECTION)
         }.onFailure { showStartError("未能打开系统播放声音授权，请重试。") }
     }
@@ -519,7 +503,7 @@ class VoiceSetupActivity : Activity() {
                 } else showStartError("尚未开启悬浮窗权限，无法显示字幕。")
             }
             REQUEST_PROJECTION -> if (step == StartStep.PROJECTION) {
-                if (resultCode == RESULT_OK && data != null) startVoice(data)
+                if (resultCode == RESULT_OK && data != null && soundSource == SoundSource.PLAYBACK) startVoice(data)
                 else showStartError("未授权听取播放声音。可重试，或切换为麦克风。")
             }
         }
@@ -549,16 +533,23 @@ class VoiceSetupActivity : Activity() {
 
     private fun startVoice(projectionResult: Intent?) {
         if (isFinishing || isDestroyed) return
+        val playback = soundSource == SoundSource.PLAYBACK
+        if (playback != (projectionResult != null)) {
+            showStartError("声音来源与授权不一致，请重新开始语音翻译。")
+            return
+        }
         if (VoiceTranslationService.running) {
-            leaveForCaption()
+            step = StartStep.SERVICE
+            if (VoiceTranslationService.listening) leaveForCaption() else refresh()
+            return
+        }
+        if (!playback && !hasVisibleWindow()) {
+            step = StartStep.START_WHEN_VISIBLE
+            refresh()
             return
         }
         step = StartStep.SERVICE
         refresh()
-        if (!hasVisibleWindow()) {
-            pendingCapture = PendingCapture(projectionResult)
-            return
-        }
         runCatching {
             startForegroundService(VoiceTranslationService.startIntent(this, language, projectionResult))
             getSharedPreferences(BubbleService.FLOW_PREFERENCES, MODE_PRIVATE).edit()
@@ -570,12 +561,12 @@ class VoiceSetupActivity : Activity() {
     private fun leaveForCaption() {
         step = StartStep.NONE
         start.removeCallbacks(startTimeout)
-        moveTaskToBack(true)
+        if (hasVisibleWindow()) moveTaskToBack(true)
         finish()
     }
 
     private fun showStartError(message: String) {
-        pendingCapture = null
+        start.removeCallbacks(startTimeout)
         step = StartStep.NONE
         startError = message
         refresh()

@@ -200,7 +200,10 @@ class TranslationService : Service(), OverlayController.Callbacks {
                 }
             },
             onStopped = {
-                if (appProjection === projection) failAndStop("应用共享已结束，已停止屏幕翻译。")
+                if (appProjection === projection) {
+                    if (VoiceTranslationService.running) stopSelf()
+                    else failAndStop("应用共享已结束，已停止屏幕翻译。")
+                }
             })
         appProjection = projection
         projection.start()

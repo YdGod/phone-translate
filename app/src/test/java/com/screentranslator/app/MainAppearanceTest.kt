@@ -191,6 +191,61 @@ class MainAppearanceTest {
         }
     }
 
+    @Test fun voiceSettingsShowTranslationAndServiceWithoutExposingScreenControls() {
+        val app = RuntimeEnvironment.getApplication()
+        val repository = SettingsRepository(app)
+        val screenSettings = AppSettings(ocrScript = "japanese", autoTranslate = false,
+            region = NormalizedCaptureRegion(.16f, .18f, .82f, .79f).encode(),
+            captureAppPackage = "example.previous")
+        repository.save(screenSettings)
+        Robolectric.buildActivity(MainActivity::class.java, voiceSettingsIntent(app, servicePage = true)).use { controller ->
+            val activity = controller.setup().windowFocusChanged(true).get()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(visibleThroughParents(field(activity, "offlineCard")))
+            assertFalse(visibleThroughParents(buttons(activity).single { it.contentDescription == "更多页面" }))
+
+            buttons(activity).single { it.contentDescription == "翻译页面" }.performClick()
+            assertTrue(visibleThroughParents(field(activity, "translationMode")))
+            val language = field<Spinner>(activity, "language")
+            assertTrue(visibleThroughParents(language))
+            for (control in listOf("start", "appTranslation", "voice", "stop", "sourceLanguage", "automatic", "captureAppButton")) {
+                assertFalse(control, visibleThroughParents(field(activity, control)))
+            }
+            language.setSelection(1)
+            val save = buttons(activity).single { it.text.toString() == "保存并返回" }
+            assertTrue(save.performClick())
+            awaitCondition("Voice settings should finish with a result") { activity.takeIf { it.isFinishing } }
+            assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
+            assertEquals(screenSettings.copy(targetLanguage = "繁體中文"), repository.load())
+        }
+    }
+
+    @Test fun reusingSetupForVoiceIgnoresQueuedScreenRequestsAndAnOldPickerGrant() = withCapturePermissions {
+        val app = RuntimeEnvironment.getApplication()
+        val repository = SettingsRepository(app)
+        repository.captureAppPackage = "example.previous"
+        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+            val activity = controller.setup().get()
+            val appButton = buttons(activity).single { it.text.toString() == "应用翻译" }
+            assertTrue(visibleThroughParents(appButton))
+            appButton.performClick()
+            val picker = awaitCapturePicker(activity)
+
+            controller.newIntent(Intent(MainActivity.ACTION_REQUEST_CAPTURE))
+            controller.newIntent(voiceSettingsIntent(app))
+            controller.newIntent(Intent(MainActivity.ACTION_REQUEST_APP_CAPTURE))
+            shadowOf(activity).receiveResult(picker.intent, Activity.RESULT_OK, Intent("example.stale.grant"))
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue(activity.intent.getBooleanExtra(MainActivity.EXTRA_RETURN_TO_VOICE_SETUP, false))
+            assertFalse(visibleThroughParents(appButton))
+            assertTrue(visibleThroughParents(field(activity, "language")))
+            assertNull(shadowOf(activity).nextStartedActivityForResult)
+            assertTrue(shadowOf(activity).allStartedServices.isEmpty())
+            assertEquals("example.previous", repository.captureAppPackage)
+        }
+    }
+
     @Test fun oldSkinPreferenceOpensBlueWhiteInterfaceAndKeepsSavedSettings() {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("screen_translation_appearance", Context.MODE_PRIVATE)
@@ -212,6 +267,12 @@ class MainAppearanceTest {
     private fun showPage(activity: MainActivity, page: Int) = MainActivity::class.java
         .getDeclaredMethod("showPage", Int::class.javaPrimitiveType).apply { isAccessible = true }.invoke(activity, page)
 
+    private fun voiceSettingsIntent(context: Context, servicePage: Boolean = false) = Intent(context, MainActivity::class.java)
+        .setAction(MainActivity.ACTION_OPEN_VOICE_SETTINGS)
+        .putExtra(MainActivity.EXTRA_RETURN_TO_VOICE_SETUP, true)
+        .putExtra(MainActivity.EXTRA_VOICE_SERVICES_PAGE, servicePage)
+        .putExtra(MainActivity.EXTRA_VOICE_SOURCE_LANGUAGE, "en")
+
     private fun buttons(activity: Activity) = descendants(activity.window.decorView).filterIsInstance<Button>()
 
     private fun descendants(view: View): Sequence<View> = sequence {
@@ -220,18 +281,23 @@ class MainAppearanceTest {
     }
 
     private fun awaitCapturePicker(activity: MainActivity): IntentForResult {
+        val actual = awaitCondition("Expected the system app-capture picker") {
+            shadowOf(activity).nextStartedActivityForResult
+        }
+        val expected = activity.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent()
+        assertEquals(expected.component, actual.intent.component)
+        return actual
+    }
+
+    private fun <T : Any> awaitCondition(message: String, result: () -> T?): T {
         val deadline = System.nanoTime() + 3_000_000_000L
         do {
             shadowOf(Looper.getMainLooper()).idle()
-            shadowOf(activity).nextStartedActivityForResult?.let { actual ->
-                val expected = activity.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent()
-                assertEquals(expected.component, actual.intent.component)
-                return actual
-            }
-            // SettingsRepository commits on Dispatchers.IO before the picker is launched.
+            result()?.let { return it }
+            // SettingsRepository commits on Dispatchers.IO.
             Thread.sleep(5)
         } while (System.nanoTime() < deadline)
-        throw AssertionError("Expected the system app-capture picker")
+        throw AssertionError(message)
     }
 
     private fun withCapturePermissions(block: () -> Unit) {
