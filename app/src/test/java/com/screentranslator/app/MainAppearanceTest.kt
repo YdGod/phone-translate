@@ -164,6 +164,33 @@ class MainAppearanceTest {
         }
     }
 
+    @Test fun homepageAppTranslationOpensTheSystemPickerFromFullScreenMode() = withCapturePermissions {
+        val repository = SettingsRepository(RuntimeEnvironment.getApplication())
+        val crop = NormalizedCaptureRegion(.16f, .18f, .82f, .79f).encode()
+        repository.captureRegion = crop
+        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+            val activity = controller.setup().get()
+            assertNull(repository.captureAppPackage)
+            val button = buttons(activity).single { it.text.toString() == "应用翻译" }
+            assertTrue(visibleThroughParents(button))
+            assertTrue(button.isEnabled)
+            button.performClick()
+            val picker = awaitCapturePicker(activity)
+            assertFalse(button.isEnabled)
+            assertTrue(shadowOf(activity).allStartedServices.isEmpty())
+
+            val grant = Intent("example.media.projection.grant")
+            shadowOf(activity).receiveResult(picker.intent, Activity.RESULT_OK, grant)
+
+            val started = shadowOf(activity).allStartedServices.single()
+            assertEquals(TranslationService.ACTION_START_APP, started.action)
+            assertEquals(grant.action,
+                started.getParcelableExtra(TranslationService.EXTRA_APP_CAPTURE_RESULT, Intent::class.java)?.action)
+            assertEquals(crop, repository.captureRegion)
+            assertNull(repository.captureAppPackage)
+        }
+    }
+
     @Test fun oldSkinPreferenceOpensBlueWhiteInterfaceAndKeepsSavedSettings() {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("screen_translation_appearance", Context.MODE_PRIVATE)

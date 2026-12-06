@@ -98,6 +98,7 @@ class MainActivity : Activity() {
     private lateinit var sessionTitle: TextView
     private lateinit var permissionsStatus: TextView
     private lateinit var start: Button
+    private lateinit var appTranslation: Button
     private lateinit var voice: Button
     private lateinit var stop: Button
     private lateinit var modelButton: Button
@@ -254,13 +255,20 @@ class MainActivity : Activity() {
             setImageDrawable(InsetDrawable(getDrawable(R.drawable.ic_launcher_cat_foreground), -.30f))
         }, LinearLayout.LayoutParams(dp(88), dp(88)))
         sessionCard.addView(sessionHeader, layout())
-        start = button("开始屏幕翻译", primary = true) { beginStart() }.apply { textSize = 16f; minHeight = dp(52) }
-        voice = button("语音翻译") { openVoiceSetup() }.apply { minHeight = dp(52) }
+        start = button("开始屏幕翻译", primary = true) { beginStart() }
+        appTranslation = button("应用翻译") { beginStart(ScreenCaptureMode.APP) }
+        voice = button("语音翻译") { openVoiceSetup() }
         stop = button("停止") { stopTranslation() }
+        for (action in listOf(start, appTranslation, voice, stop)) {
+            action.minHeight = dp(52)
+            action.letterSpacing = 0f
+            action.setPaddingRelative(dp(6), dp(8), dp(6), dp(8))
+        }
         sessionCard.addView(row().apply {
-            addView(start, weighted())
-            addView(voice, weighted(left = 8, weight = .75f))
-            addView(stop, weighted(left = 8, weight = .5f))
+            addView(start, weighted(weight = 1.45f))
+            addView(appTranslation, weighted(left = 6))
+            addView(voice, weighted(left = 6))
+            addView(stop, weighted(left = 6))
         }, layout(top = 10))
         val languageCard = card(home)
         val languageRow = row().apply { gravity = Gravity.TOP }
@@ -1030,12 +1038,14 @@ class MainActivity : Activity() {
         sessionTitle.text = if (voiceRunning) "语音翻译" else "屏幕翻译"
         sessionStatus.setTextColor(secondary)
         start.isEnabled = !running && !capturePending && !busy
+        start.visibility = if (running) View.GONE else View.VISIBLE
         start.text = when {
-            running -> "翻译运行中"
             capturePending -> "正在开启…"
             voiceRunning -> "返回屏幕翻译"
             else -> "开始屏幕翻译"
         }
+        appTranslation.isEnabled = !busy && !capturePending && captureAfterPermissions == null
+        appTranslation.visibility = if (returnsToVoiceSetup) View.GONE else View.VISIBLE
         if (::voice.isInitialized) {
             voice.isEnabled = !busy && !capturePending
             voice.visibility = if (voiceRunning || returnsToVoiceSetup) View.GONE else View.VISIBLE
