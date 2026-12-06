@@ -14,14 +14,14 @@ object FrameAnalysis {
         else -> NormalizedCaptureRegion.decode(mode)?.bounds(width, height) ?: Rect(0, 0, width, height)
     }
 
-    fun sample(bitmap: Bitmap, mode: String): IntArray {
+    fun sample(bitmap: Bitmap, mode: String, obscured: List<Rect> = emptyList()): IntArray {
         val r = region(bitmap.width, bitmap.height, mode)
         val columns = StabilityGate.SAMPLE_COLUMNS
         val rows = StabilityGate.SAMPLE_ROWS
         return IntArray(columns * rows) { i ->
             val x = (r.left + (i % columns + 0.5f) * r.width() / columns).toInt().coerceIn(0, bitmap.width - 1)
             val y = (r.top + (i / columns + 0.5f) * r.height() / rows).toInt().coerceIn(0, bitmap.height - 1)
-            luma(bitmap.getPixel(x, y))
+            if (obscured.any { it.contains(x, y) }) StabilityGate.OBSCURED else luma(bitmap.getPixel(x, y))
         }
     }
 

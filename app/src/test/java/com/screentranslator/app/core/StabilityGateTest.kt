@@ -28,6 +28,54 @@ class StabilityGateTest {
         assertFalse(gate.ready(3000, 650))
     }
 
+    @Test fun shiftingOcclusionsDoNotCancelSubmittedPageButVisibleScrollStillDoes() {
+        val gate = StabilityGate()
+        val original = IntArray(StabilityGate.SAMPLE_COLUMNS * StabilityGate.SAMPLE_ROWS) { 240 }
+        gate.observe(original, 0)
+        assertTrue(gate.ready(650, 650))
+        gate.markSubmitted()
+        val submittedGeneration = gate.generation
+        val covered = original.copyOf()
+        val movedCoverage = original.copyOf()
+        for (y in 1..4) for (x in 16..19) {
+            covered[y * StabilityGate.SAMPLE_COLUMNS + x] = StabilityGate.OBSCURED
+            movedCoverage[y * StabilityGate.SAMPLE_COLUMNS + x + 4] = StabilityGate.OBSCURED
+        }
+        assertFalse(gate.observe(covered, 800))
+        assertFalse(gate.observe(movedCoverage, 950))
+        assertFalse(gate.observe(original, 1_100))
+        assertEquals(submittedGeneration, gate.generation)
+        assertFalse(gate.ready(3_000, 650))
+
+        val scrolled = movedCoverage.copyOf()
+        for (y in 32..35) for (x in 16..19) scrolled[y * StabilityGate.SAMPLE_COLUMNS + x] = 40
+        assertTrue(gate.observe(scrolled, 3_100))
+        assertEquals(submittedGeneration + 1, gate.generation)
+        assertFalse(gate.ready(3_749, 650))
+        assertTrue(gate.ready(3_750, 650))
+    }
+
+    @Test fun revealingPointsMissingFromTheSubmittedOcrFrameQueuesAFreshRead() {
+        val gate = StabilityGate()
+        val masked = IntArray(StabilityGate.SAMPLE_COLUMNS * StabilityGate.SAMPLE_ROWS) { 240 }
+        val index = 2 * StabilityGate.SAMPLE_COLUMNS + 23
+        masked[index] = StabilityGate.OBSCURED
+        gate.observe(masked, 0)
+        assertTrue(gate.ready(650, 650))
+        gate.markSubmitted()
+        val submittedGeneration = gate.generation
+
+        val revealed = masked.copyOf().also { it[index] = 35 }
+        assertFalse("Revealing a masked sample is not motion", StabilityGate.differs(masked, revealed))
+        assertTrue(gate.observe(revealed, 800))
+        assertEquals(submittedGeneration + 1, gate.generation)
+        assertFalse(gate.ready(1_449, 650))
+        assertTrue(gate.ready(1_450, 650))
+        gate.markSubmitted()
+        assertFalse(gate.observe(revealed, 2_000))
+        assertFalse(gate.ready(2_000, 650))
+    }
+
     @Test fun scrollingInvalidatesOldGeneration() {
         val gate = StabilityGate()
         gate.observe(IntArray(100) { 40 }, 0)

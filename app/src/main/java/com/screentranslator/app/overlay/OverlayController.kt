@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityService
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
@@ -70,6 +71,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     private var sourceRegion: NormalizedCaptureRegion? = null
     private var attached = false
     private var liveStatus: TextView? = null
+    private var transcript: Transcript? = null
     val renderingSummary: RenderingSummary get() = layer.lastRenderingSummary
     init {
         layer.onRenderingSummaryChanged = { summary ->
@@ -169,6 +171,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     fun show(items: List<ScreenText>, width: Int, height: Int, region: NormalizedCaptureRegion? = null) {
         blocks = items; sourceW = width; sourceH = height; sourceRegion = region
         if (!original) renderTranslation()
+        updateTranscript()
     }
 
     internal fun updateBlackPanelPositions(items: List<ScreenText>, width: Int, height: Int, region: NormalizedCaptureRegion) {
@@ -179,8 +182,9 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
 
     private fun renderTranslation() = layer.show(blocks, sourceW, sourceH, settings.blackPanelEmbedding, sourceRegion)
 
-    fun clear() { blocks = emptyList(); layer.clear() }
-    fun hideTranslation() { layer.clear() }
+    internal fun setCaptureOcclusion(rectangles: List<Rect>) = layer.setCaptureOcclusion(rectangles)
+
+    fun clear() { blocks = emptyList(); layer.clear(); updateTranscript() }
 
     fun showTranslation() {
         if (!original) return
@@ -190,13 +194,10 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     }
 
     private fun showMenu() {
+        transcript = null
         val content = container()
         addHeader(content, "随屏翻", if (auto) "自动翻译" else "手动模式")
-        liveStatus = label(panelStatus(renderingSummary), 13f).apply {
-            setTextColor(appearance.secondary)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = rounded(appearance.surfaceAlt, appearance.buttonRadius)
-        }.also { content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }) }
+        addLiveStatus(content)
         addButton(content, "翻译一次", primary = true) { showTranslation(); closePanel(); callbacks.translateOnce() }
         addButton(content, "框选翻译区域") { showRegionSelector() }
         if (settings.captureRegion != "full") addButton(content, "恢复全屏") {
@@ -231,12 +232,32 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     }
 
     private fun showTranscript() {
-        liveStatus = null
         val content = container()
-        addHeader(content, "完整译文", "${blocks.size} 个区域")
+        val count = addHeader(content, "完整译文", "")
+        addLiveStatus(content)
         addButton(content, "返回", quiet = true) { showMenu() }
         addButton(content, "收起", quiet = true) { closePanel() }
-        if (blocks.isEmpty()) content.addView(label("当前没有译文。请返回目标应用后点“翻译一次”。", 15f))
+        val entries = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(entries, LinearLayout.LayoutParams(-1, -2))
+        transcript = Transcript(content, count, entries)
+        updateTranscript(resize = false)
+        showPanel(content)
+    }
+
+    private fun addLiveStatus(content: LinearLayout) {
+        liveStatus = label(panelStatus(renderingSummary), 13f).apply {
+            setTextColor(appearance.secondary)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = rounded(appearance.surfaceAlt, appearance.buttonRadius)
+        }.also { content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }) }
+    }
+
+    private data class Transcript(val content: LinearLayout, val count: TextView, val entries: LinearLayout)
+
+    private fun updateTranscript(resize: Boolean = true) {
+        val current = transcript ?: return
+        current.count.text = "识别 ${blocks.size} 处"
+        current.entries.removeAllViews()
         blocks.forEachIndexed { index, block ->
             val entry = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -255,9 +276,15 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
                 setTextColor(appearance.secondary)
                 setPadding(0, dp(8), 0, 0)
             })
-            content.addView(entry, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            current.entries.addView(entry, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         }
-        showPanel(content)
+        if (resize) {
+            val scroll = panel ?: return
+            val layout = scroll.layoutParams as WindowManager.LayoutParams
+            val height = layout.height
+            sizePanel(current.content, layout)
+            if (layout.height != height) wm.updateViewLayout(scroll, layout)
+        }
     }
 
     private fun container() = LinearLayout(context).apply {
@@ -270,17 +297,19 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         setLineSpacing(dp(2).toFloat(), 1f)
     }
 
-    private fun addHeader(parent: LinearLayout, title: String, badge: String) {
+    private fun addHeader(parent: LinearLayout, title: String, badge: String): TextView {
         val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         header.addView(label(title, 22f).apply {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(label(badge, 11f).apply {
+        val count = label(badge, 11f).apply {
             setTextColor(appearance.accent)
             setPadding(dp(10), dp(6), dp(10), dp(6))
             background = rounded(appearance.accentSurface, appearance.buttonRadius)
-        })
+        }
+        header.addView(count)
         parent.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
+        return count
     }
 
     private fun divider(parent: LinearLayout) {
@@ -316,14 +345,6 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         // Replacing a panel must not momentarily resume the capture pipeline.
         panel?.let { runCatching { wm.removeView(it) } }
         callbacks.onPanelChanged(true)
-        val metrics = wm.maximumWindowMetrics
-        val bounds = metrics.bounds
-        val bars = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-        val width = minOf(dp(320), bounds.width() - bars.left - bars.right - dp(24)).coerceAtLeast(1)
-        val maxHeight = (bounds.height() - bars.top - bars.bottom - dp(24)).coerceAtLeast(1)
-        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        val height = minOf(view.measuredHeight, maxHeight)
         val scroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
             background = rounded(appearance.surface, appearance.radius)
@@ -331,16 +352,28 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
             addView(view, android.widget.FrameLayout.LayoutParams(-1, -2))
         }
         panel = scroll
-        wm.addView(scroll, params(width, height, false).apply {
-            x = bars.left + (bounds.width() - bars.left - bars.right - width) / 2
-            y = bubbleParams.y.coerceIn(bars.top + dp(12), maxOf(bars.top + dp(12), bounds.height() - bars.bottom - dp(12) - height))
-        })
+        wm.addView(scroll, params(0, 0, false).also { sizePanel(view, it) })
+    }
+
+    private fun sizePanel(view: View, layout: WindowManager.LayoutParams) {
+        val metrics = wm.maximumWindowMetrics
+        val bounds = metrics.bounds
+        val bars = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        val width = minOf(dp(320), bounds.width() - bars.left - bars.right - dp(24)).coerceAtLeast(1)
+        val maxHeight = (bounds.height() - bars.top - bars.bottom - dp(24)).coerceAtLeast(1)
+        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        layout.width = width
+        layout.height = minOf(view.measuredHeight, maxHeight)
+        layout.x = bars.left + (bounds.width() - bars.left - bars.right - width) / 2
+        layout.y = bubbleParams.y.coerceIn(bars.top + dp(12), maxOf(bars.top + dp(12), bounds.height() - bars.bottom - dp(12) - layout.height))
     }
 
     private fun closePanel(notify: Boolean = true) {
         val existing = panel ?: return
         panel = null
         liveStatus = null
+        transcript = null
         runCatching { wm.removeView(existing) }
         if (notify) callbacks.onPanelChanged(false)
     }

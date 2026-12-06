@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Size
@@ -73,8 +74,6 @@ class TranslationService : Service(), OverlayController.Callbacks {
     private var config = AppSettings()
     private var lastSettingsRead = 0L
     private var panelOpen = false
-    private var panelInterruptedRequest = false
-    private var panelPageChanged = false
     private var targetVisible = true
     private var manualRequested = false
     private var manualAfterFrame = 0
@@ -82,6 +81,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
     private var destroyed = false
     private var restoreStandby = true
     private var lastBitmap: Bitmap? = null
+    private var frameOcclusion: List<Rect> = emptyList()
     private var firstFrame = true
     private val cache = TranslationMemory()
 
@@ -114,7 +114,9 @@ class TranslationService : Service(), OverlayController.Callbacks {
                         { invalidatePage(dropFrame = true) },
                         { message -> invalidatePage(dropFrame = true); setStatus(message) },
                         { failAndStop("随屏翻无障碍服务已断开，请重新开启") },
-                        shouldInvalidateOnTargetScroll = { NormalizedCaptureRegion.decode(config.region) == null })
+                        shouldInvalidateOnTargetScroll = { NormalizedCaptureRegion.decode(config.region) == null },
+                        onOcclusionChanged = overlays::setCaptureOcclusion,
+                        onFrameOcclusion = { frameOcclusion = it })
                     isRunning = true
                     capture!!.start()
                     stopService(Intent(this, VoiceTranslationService::class.java))
@@ -146,12 +148,9 @@ class TranslationService : Service(), OverlayController.Callbacks {
         lastBitmap = bitmap
         if (!config.autoTranslate || NormalizedCaptureRegion.decode(config.region) == null) {
             val frameAt = SystemClock.elapsedRealtime()
-            if (gate.observe(FrameAnalysis.sample(bitmap, config.region), frameAt)) {
+            if (gate.observe(FrameAnalysis.sample(bitmap, config.region, frameOcclusion), frameAt)) {
                 request?.cancel(); request = null
-                if (!panelOpen) overlays.clear() else {
-                    panelPageChanged = true
-                    overlays.hideTranslation()
-                }
+                overlays.clear()
                 if (!firstFrame && targetVisible && !panelOpen) setStatus(if (config.autoTranslate) "画面变化，等待停止" else "手动模式 · 点小球翻译")
             }
             cleanStableReady = gate.ready(frameAt, config.stableDelayMs)
@@ -289,7 +288,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                     },
                 ) { progress ->
                     ensureActive()
-                    if (gate.generation != generation || config != settings || panelOpen || !targetVisible || destroyed) {
+                    if (gate.generation != generation || config != settings || !targetVisible || destroyed) {
                         throw CancellationException("Page is no longer current")
                     }
                     val translated = progress.blocks.map { it.copy(targetLanguageTag = LanguageCatalog.tagFor(settings.targetLanguage)) }
@@ -321,7 +320,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                 if (recordRegionText) regionText.observe(result.blocks.map { it.text })
                 if (result.blocks.isEmpty()) {
                     setStatus("未识别到文字 · 请查看清晰文字页面或调整范围")
-                    notice("当前画面未识别到文字。请确认页面有清晰的文字；受保护的页面可能无法捕获。")
+                    notice("已读取窗口，但未找到可识别的文字。请检查原文语言和翻译范围。")
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -394,8 +393,6 @@ class TranslationService : Service(), OverlayController.Callbacks {
         repository.captureRegion = mode
         config = config.copy(region = mode)
         invalidatePage(dropFrame = true)
-        panelInterruptedRequest = false
-        panelPageChanged = false
         manualRequested = region != null && !config.autoTranslate
         manualAfterFrame = cleanFrames
         val state = when {
@@ -429,18 +426,8 @@ class TranslationService : Service(), OverlayController.Callbacks {
             cleanStableReady = false
             regionScan?.cancel()
             lastRegionFrame = cleanFrames
-            panelInterruptedRequest = panelInterruptedRequest || request?.isActive == true
-            request?.cancel(); request = null
-        } else {
-            if (panelPageChanged) overlays.clear()
-            panelPageChanged = false
-            if (panelInterruptedRequest) {
-                if (config.autoTranslate && NormalizedCaptureRegion.decode(config.region) != null) regionText.reset()
-                else gate.retry(SystemClock.elapsedRealtime(), config.stableDelayMs)
-            }
-            panelInterruptedRequest = false
         }
-        // Do not resubmit an unchanged, already translated frame merely for closing the menu.
+        // The menu pauses new requests. The current clean frame can finish in the transcript.
     }
 
     private fun setStatus(message: String) {

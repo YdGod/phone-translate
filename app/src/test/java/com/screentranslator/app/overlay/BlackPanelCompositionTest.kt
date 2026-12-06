@@ -159,6 +159,92 @@ class BlackPanelCompositionTest {
         }
     }
 
+    @Test fun absoluteScreenOcclusionClipsOnlyTheCoveredPixelsOfAnExistingPanel() {
+        val service = Robolectric.buildService(TestAccessibilityService::class.java).create().get()
+        val overlay = OverlayController(service, callbacks)
+        try {
+            overlay.attach()
+            advanceFrames()
+            val layer = windows(service).filterIsInstance<TranslationLayer>().single()
+            layer.translationX = 29f
+            layer.translationY = 37f
+            val location = IntArray(2).also(layer::getLocationOnScreen)
+            assertTrue("The fixture must distinguish view-local and screen coordinates", location.any { it != 0 })
+            val screen = display(layer.context)
+            val x = screen.width() / 2
+            val y = screen.height() / 2
+            val caption = block("Notify me tomorrow", "请在明天提醒我查看通知。", Rect(x - 58, y - 18, x + 58, y + 18))
+            layer.show(listOf(caption), screen.width(), screen.height(), blackPanel = true)
+            val panel = panelBounds(layer).single()
+            val localX = panel.centerX().toInt()
+            val localY = panel.centerY().toInt()
+            val covered = Rect(localX - 6, localY - 5, localX + 6, localY + 5)
+            val baseline = capture(layer)
+            try {
+                val expected = pixels(baseline)
+                assertTrue(Color.alpha(baseline.getPixel(localX, localY)) > 0)
+                for (row in covered.top until covered.bottom) for (column in covered.left until covered.right) {
+                    expected[row * baseline.width + column] = Color.TRANSPARENT
+                }
+
+                layer.setCaptureOcclusion(listOf(Rect(covered).apply { offset(location[0], location[1]) }))
+                val clipped = capture(layer)
+                try {
+                    assertTrue("Occlusion must clear just its screen-space rectangle", expected.contentEquals(pixels(clipped)))
+                } finally {
+                    clipped.recycle()
+                }
+
+                layer.setCaptureOcclusion(emptyList())
+                val restored = capture(layer)
+                try {
+                    assertTrue("Removing the occlusion must reveal the same existing panel", baseline.sameAs(restored))
+                } finally {
+                    restored.recycle()
+                }
+            } finally {
+                baseline.recycle()
+            }
+        } finally {
+            overlay.detach()
+            service.onDestroy()
+        }
+    }
+
+    @Test fun openTranscriptUpdatesAsMoreTextArrivesAndClearsStaleEntriesImmediately() {
+        val service = Robolectric.buildService(TestAccessibilityService::class.java).create().get()
+        val overlay = OverlayController(service, callbacks)
+        try {
+            overlay.attach()
+            advanceFrames()
+            val screen = display(windows(service).filterIsInstance<TranslationLayer>().single().context)
+            val first = block("The first line", "第一条译文保留。", Rect(60, 135, 188, 160))
+            val second = block("A later line", "稍后出现的第二句。", Rect(102, 235, 238, 260))
+            overlay.show(listOf(first), screen.width(), screen.height())
+            windows(service).single { it.contentDescription?.contains("随屏翻悬浮球") == true }.performClick()
+            advanceFrames()
+            windows(service).flatMap(::descendants).filterIsInstance<Button>()
+                .single { it.text.toString() == "查看完整译文" }.performClick()
+            advanceFrames()
+            fun text() = windows(service).flatMap(::descendants).filterIsInstance<TextView>()
+                .map { it.text.toString() }.toSet()
+            assertTrue(text().containsAll(listOf("完整译文", "识别 1 处", first.text, first.translated)))
+
+            overlay.show(listOf(first, second), screen.width(), screen.height())
+            assertTrue(text().containsAll(listOf("完整译文", "识别 2 处", first.text, first.translated,
+                second.text, second.translated)))
+            assertFalse("识别 1 处" in text())
+
+            overlay.clear()
+            val cleared = text()
+            assertTrue(cleared.containsAll(listOf("完整译文", "识别 0 处")))
+            assertTrue(listOf(first.text, first.translated, second.text, second.translated).none { it in cleared })
+        } finally {
+            overlay.detach()
+            service.onDestroy()
+        }
+    }
+
     private fun block(source: String, translation: String, bounds: Rect) = ScreenText(
         source, bounds, Color.BLACK, Color.TRANSPARENT, 12f, translation, targetLanguageTag = "zh-CN",
     )

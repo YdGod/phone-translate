@@ -41,6 +41,8 @@ class TranslationLayer(context: Context) : View(context) {
     private var blackPanelEmbedding = false
     private var captureRegion: NormalizedCaptureRegion? = null
     private var captureClip: RectF? = null
+    private var captureOcclusion: List<Rect> = emptyList()
+    private val screenLocation = IntArray(2)
     private var prepared: List<TranslatedTextBlock> = emptyList()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     var lastRenderingSummary: RenderingSummary = RenderingSummary()
@@ -61,6 +63,12 @@ class TranslationLayer(context: Context) : View(context) {
     }
 
     fun clear() { blocks = emptyList(); prepared = emptyList(); updateRenderingStatuses(emptyList()); invalidate() }
+
+    internal fun setCaptureOcclusion(rectangles: List<Rect>) {
+        if (captureOcclusion == rectangles) return
+        captureOcclusion = rectangles.map(::Rect)
+        invalidate()
+    }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { prepare() }
 
@@ -135,6 +143,13 @@ class TranslationLayer(context: Context) : View(context) {
         val checkpoint = canvas.save()
         try {
             captureClip?.let { if (!canvas.clipRect(it)) return }
+            if (captureOcclusion.isNotEmpty()) {
+                getLocationOnScreen(screenLocation)
+                for (rect in captureOcclusion) {
+                    if (!canvas.clipOutRect(rect.left - screenLocation[0], rect.top - screenLocation[1],
+                            rect.right - screenLocation[0], rect.bottom - screenLocation[1])) return
+                }
+            }
             // An annotation mask can extend into a neighbor's layout. Finish every
             // source cleanup before drawing any target text, regardless of block order.
             prepared.forEach { it.drawSourceCleanup(canvas, paint) }
