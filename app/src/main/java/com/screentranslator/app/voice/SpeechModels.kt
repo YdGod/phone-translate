@@ -40,6 +40,10 @@ enum class SpeechLanguage(val code: String, val label: String, val downloadBytes
     }
 }
 
+internal enum class SpeechModelStage { DOWNLOADING, VERIFYING, EXTRACTING, INSTALLING }
+
+internal data class SpeechModelProgress(val stage: SpeechModelStage, val bytes: Long, val total: Long)
+
 class SpeechModels internal constructor(
     private val root: File,
     private val http: OkHttpClient,
@@ -61,22 +65,28 @@ class SpeechModels internal constructor(
         }
     }
 
-    /** Progress is reported on the IO dispatcher. Cancellation leaves the staged bytes available to resume. */
     suspend fun download(language: SpeechLanguage, onProgress: (downloaded: Long, total: Long) -> Unit) {
+        val model = catalog.getValue(language)
+        val total = model.archive?.download?.bytes ?: model.files.sumOf { it.bytes }
+        download(language) { progress: SpeechModelProgress ->
+            val downloaded = if (progress.stage == SpeechModelStage.DOWNLOADING) progress.bytes.coerceAtMost(total - 1)
+                else total - 1
+            onProgress(downloaded, total)
+        }
+        onProgress(total, total)
+    }
+
+    /** Progress is reported on the IO dispatcher. Cancellation leaves staged files available to resume. */
+    internal suspend fun download(language: SpeechLanguage, onProgress: (SpeechModelProgress) -> Unit) {
         withContext(Dispatchers.IO) {
             locks.getValue(language).withLock {
                 val model = catalog.getValue(language)
                 val total = model.archive?.download?.bytes ?: model.files.sumOf { it.bytes }
-                if (isInstalled(language)) {
-                    onProgress(total, total)
-                    return@withLock
-                }
+                if (isInstalled(language)) return@withLock
                 createDirectory(root)
                 RandomAccessFile(File(root, ".${model.id}.lock"), "rw").use { lockFile ->
                     acquireFileLock(lockFile.channel).use {
-                        if (isInstalled(language)) {
-                            onProgress(total, total)
-                        } else {
+                        if (!isInstalled(language)) {
                             install(model, modelDirectory(language), total, onProgress)
                         }
                     }
@@ -89,14 +99,27 @@ class SpeechModels internal constructor(
         model: SpeechModel,
         destination: File,
         total: Long,
-        onProgress: (Long, Long) -> Unit,
+        onProgress: (SpeechModelProgress) -> Unit,
     ) {
         val staging = File(root, ".${model.id}.staging")
         createDirectory(staging)
-        onProgress(0, total)
+        var lastStage: SpeechModelStage? = null
+        var lastBytes = -1L
+        var lastReport = 0L
+        val report: (SpeechModelStage, Long, Long) -> Unit = { stage, bytes, stageTotal ->
+            val now = System.nanoTime()
+            if (stage != lastStage || (bytes != lastBytes &&
+                    (bytes == stageTotal || now - lastReport >= PROGRESS_INTERVAL_NANOS))) {
+                lastStage = stage
+                lastBytes = bytes
+                lastReport = now
+                onProgress(SpeechModelProgress(stage, bytes, stageTotal))
+            }
+        }
+        report(SpeechModelStage.DOWNLOADING, 0, total)
         val archive = model.archive
         if (archive == null) {
-            installFiles(model, staging, total, onProgress)
+            installFiles(model, staging) { downloaded -> report(SpeechModelStage.DOWNLOADING, downloaded, total) }
         } else {
             val payload = File(staging, ".model.tar.bz2.part")
             val missing = mutableMapOf<String, SpeechAsset>()
@@ -108,93 +131,111 @@ class SpeechModels internal constructor(
                 }
             }
             if (missing.isNotEmpty()) {
-                var lastReport = System.nanoTime()
-                retrieve(archive.download, payload) { copied ->
-                    val now = System.nanoTime()
-                    if (now - lastReport >= PROGRESS_INTERVAL_NANOS) {
-                        lastReport = now
-                        onProgress(copied.coerceAtMost(total - 1), total)
-                    }
+                retrieve(archive.download, payload, onVerify = { checked ->
+                    report(SpeechModelStage.VERIFYING, checked, total)
+                }) { copied ->
+                    report(SpeechModelStage.DOWNLOADING, copied.coerceAtMost(total - 1), total)
                 }
-                onProgress(total - 1, total)
-                extractFiles(payload, staging, missing)
+                report(SpeechModelStage.EXTRACTING, 0, total)
+                extractFiles(payload, staging, missing) { consumed ->
+                    report(SpeechModelStage.EXTRACTING, consumed.coerceIn(0, total), total)
+                }
             }
             deleteIfPresent(payload)
         }
+        report(SpeechModelStage.INSTALLING, 0, 0)
         File(staging, READY_MARKER).outputStream().use { it.fd.sync() }
         currentCoroutineContext().ensureActive()
         if (destination.exists() && !destination.deleteRecursively()) {
             throw IOException("无法替换损坏的语音模型。")
         }
         Files.move(staging.toPath(), destination.toPath(), ATOMIC_MOVE)
-        onProgress(total, total)
     }
 
     private suspend fun installFiles(
         model: SpeechModel,
         staging: File,
-        total: Long,
-        onProgress: (Long, Long) -> Unit,
+        onProgress: (Long) -> Unit,
     ) {
         var completed = 0L
-        var lastReport = System.nanoTime()
         for (asset in model.files) {
             val ready = File(staging, asset.name)
             val partial = File(staging, ".${asset.name}.part")
             if (!matches(ready, asset)) {
                 deleteIfPresent(ready)
                 retrieve(asset, partial) { copied ->
-                    val now = System.nanoTime()
-                    if (now - lastReport >= PROGRESS_INTERVAL_NANOS) {
-                        lastReport = now
-                        onProgress((completed + copied).coerceAtMost(total - 1), total)
-                    }
+                    onProgress(completed + copied)
                 }
                 Files.move(partial.toPath(), ready.toPath(), ATOMIC_MOVE)
             }
             deleteIfPresent(partial)
             completed += asset.bytes
-            onProgress(completed.coerceAtMost(total - 1), total)
+            onProgress(completed)
         }
     }
 
-    private suspend fun extractFiles(archive: File, staging: File, missing: MutableMap<String, SpeechAsset>) {
+    private suspend fun extractFiles(archive: File, staging: File, missing: MutableMap<String, SpeechAsset>,
+                                     onProgress: (Long) -> Unit) {
         val buffer = ByteArray(BUFFER_BYTES)
-        TarArchiveInputStream(BZip2CompressorInputStream(archive.inputStream().buffered())).use { tar ->
-            while (missing.isNotEmpty()) {
-                currentCoroutineContext().ensureActive()
-                val entry = tar.nextEntry ?: throw IOException("语音模型归档缺少文件。")
-                if (entry.size < 0 || entry.size > MAX_UNPACKED_BYTES - tar.bytesRead) {
-                    throw IOException("语音模型归档体积异常。")
-                }
-                val asset = missing.remove(entry.name) ?: continue
-                if (!entry.isFile || entry.isLink || entry.isSymbolicLink || entry.isSparse || entry.size != asset.bytes) {
-                    throw IOException("语音模型归档内的文件类型或大小不符。")
-                }
-                // Only registry names become output paths, even when the archive contains other entries.
-                val partial = File(staging, ".${asset.name}.part")
-                partial.outputStream().use { output ->
-                    var remaining = asset.bytes
-                    while (remaining > 0) {
-                        currentCoroutineContext().ensureActive()
-                        val count = tar.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
-                        if (count < 0) throw IOException("语音模型归档提前结束。")
-                        output.write(buffer, 0, count)
-                        remaining -= count
-                    }
-                    output.fd.sync()
-                }
-                if (!matches(partial, asset)) {
-                    deleteIfPresent(partial)
-                    throw IOException("语音模型归档内的文件校验失败。")
-                }
-                Files.move(partial.toPath(), File(staging, asset.name).toPath(), ATOMIC_MOVE)
+        archive.inputStream().buffered().use { input ->
+            val compressed = BZip2CompressorInputStream(input)
+            TarArchiveInputStream(compressed).use { tar ->
+                unpackEntries(tar, staging, missing, buffer) { onProgress(compressed.compressedCount) }
             }
         }
     }
 
-    private suspend fun retrieve(asset: SpeechAsset, partial: File, progress: (Long) -> Unit) {
-        if (matches(partial, asset)) return
+    private suspend fun unpackEntries(tar: TarArchiveInputStream, staging: File, missing: MutableMap<String, SpeechAsset>,
+                                      buffer: ByteArray, onRead: () -> Unit) {
+        while (missing.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val entry = tar.nextEntry ?: throw IOException("语音模型归档缺少文件。")
+            if (entry.size < 0 || entry.size > MAX_UNPACKED_BYTES - tar.bytesRead) {
+                throw IOException("语音模型归档体积异常。")
+            }
+            val asset = missing.remove(entry.name)
+            if (asset == null) {
+                readEntry(tar, entry.size, buffer) { onRead() }
+                continue
+            }
+            if (!entry.isFile || entry.isLink || entry.isSymbolicLink || entry.isSparse || entry.size != asset.bytes) {
+                throw IOException("语音模型归档内的文件类型或大小不符。")
+            }
+            // Only registry names become output paths, even when the archive contains other entries.
+            val partial = File(staging, ".${asset.name}.part")
+            val hash = MessageDigest.getInstance("SHA-256")
+            val verified = partial.outputStream().use { output ->
+                readEntry(tar, asset.bytes, buffer) { count ->
+                    output.write(buffer, 0, count)
+                    hash.update(buffer, 0, count)
+                    onRead()
+                }
+                val matches = digestHex(hash) == asset.sha256
+                if (matches) output.fd.sync()
+                matches
+            }
+            if (!verified) {
+                deleteIfPresent(partial)
+                throw IOException("语音模型归档内的文件校验失败。")
+            }
+            Files.move(partial.toPath(), File(staging, asset.name).toPath(), ATOMIC_MOVE)
+        }
+    }
+
+    private suspend fun readEntry(tar: TarArchiveInputStream, bytes: Long, buffer: ByteArray, onRead: (Int) -> Unit) {
+        var remaining = bytes
+        while (remaining > 0) {
+            currentCoroutineContext().ensureActive()
+            val count = tar.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+            if (count <= 0) throw IOException("语音模型归档提前结束。")
+            remaining -= count
+            onRead(count)
+        }
+    }
+
+    private suspend fun retrieve(asset: SpeechAsset, partial: File, onVerify: (Long) -> Unit = {},
+                                 progress: (Long) -> Unit) {
+        if (matches(partial, asset, onVerify)) return
         if (partial.length() >= asset.bytes) deleteIfPresent(partial)
         for (source in asset.sources) {
             try {
@@ -203,7 +244,7 @@ class SpeechModels internal constructor(
                     if (partial.length() < start + part.bytes) copyPart(part, partial, start, progress)
                     start += part.bytes
                 }
-                if (matches(partial, asset)) return
+                if (matches(partial, asset, onVerify)) return
                 deleteIfPresent(partial)
             } catch (_: IOException) {
                 currentCoroutineContext().ensureActive()
@@ -276,21 +317,26 @@ class SpeechModels internal constructor(
         }
     }
 
-    private suspend fun matches(file: File, asset: SpeechAsset): Boolean {
+    private suspend fun matches(file: File, asset: SpeechAsset, onRead: (Long) -> Unit = {}): Boolean {
         if (!file.isFile || file.length() != asset.bytes) return false
         val hash = MessageDigest.getInstance("SHA-256")
+        onRead(0)
         file.inputStream().use { input ->
             val buffer = ByteArray(BUFFER_BYTES)
+            var checked = 0L
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val count = input.read(buffer)
                 if (count < 0) break
                 hash.update(buffer, 0, count)
+                checked += count
+                onRead(checked)
             }
         }
-        val actual = hash.digest().joinToString("") { "%02x".format(it) }
-        return actual == asset.sha256
+        return digestHex(hash) == asset.sha256
     }
+
+    private fun digestHex(digest: MessageDigest): String = digest.digest().joinToString("") { "%02x".format(it) }
 
     private suspend fun acquireFileLock(channel: FileChannel): FileLock {
         while (true) {

@@ -109,7 +109,13 @@ class TranslationLayer(context: Context) : View(context) {
             captureClip = clip
             placement = placement.copy(viewport = clip)
         }
-        val decisions = blocks.map { TranslatedTextBlock.prepareWithStatus(it, placement, panelFontSize) }
+        val decisions = if (panelFontSize == null) {
+            blocks.map { TranslatedTextBlock.prepareWithStatus(it, placement) }
+        } else {
+            BlackPanelPlacement.arrange(blocks, placement, panelFontSize) { index, widthLimit ->
+                TranslatedTextBlock.prepareWithStatus(blocks[index], placement, panelFontSize, widthLimit)
+            }
+        }
         prepared = decisions.mapNotNull { it.prepared }
         updateRenderingStatuses(decisions.map { it.status })
     }
@@ -236,6 +242,17 @@ internal data class TranslatedTextBlock(
             canvas.translate(-width / 2, -height / 2)
             canvas.drawRoundRect(-maskMargin, -maskMargin, width + maskMargin, height + maskMargin,
                 panelCornerRadius, panelCornerRadius, paint)
+            if (panelColor != null) {
+                // Keep the rim translucent, but stop underlying original glyphs showing through translated text.
+                paint.color = color or 0xff000000.toInt()
+                canvas.drawRect(
+                    (textOffsetX + minOf(0f, inkBounds.left)).coerceAtLeast(0f),
+                    (textOffsetY + minOf(0f, inkBounds.top)).coerceAtLeast(0f),
+                    (textOffsetX + maxOf(layout.width.toFloat(), inkBounds.right)).coerceAtMost(width),
+                    (textOffsetY + maxOf(layout.height.toFloat(), inkBounds.bottom)).coerceAtMost(height),
+                    paint,
+                )
+            }
         } finally {
             paint.color = originalColor
             paint.style = originalStyle
@@ -265,7 +282,8 @@ internal data class TranslatedTextBlock(
         fun prepare(block: ScreenText, placement: CapturePlacement): TranslatedTextBlock? =
             prepareWithStatus(block, placement).prepared
 
-        fun prepareWithStatus(block: ScreenText, placement: CapturePlacement, panelFontSize: Float? = null): RenderDecision {
+        fun prepareWithStatus(block: ScreenText, placement: CapturePlacement, panelFontSize: Float? = null,
+                              maxPanelWidth: Float? = null): RenderDecision {
             if (block.translated.isBlank()) return RenderDecision(null, RenderingStatus.NO_TRANSLATION)
             if (TranslationTextPolicy.isUnchanged(block)) return RenderDecision(null, RenderingStatus.UNCHANGED)
             if (!placement.scale.isFinite() || placement.scale <= 0f || !placement.offsetX.isFinite() || !placement.offsetY.isFinite())
@@ -293,7 +311,7 @@ internal data class TranslatedTextBlock(
             val preciseMask = surface?.let { PositionedEraseMask(it.eraseSpans, placement) }
             if (panelFontSize != null) {
                 return BlackPanelLayout.prepare(block, placement, sourceGeometry, sourceBacking, preciseMask,
-                    surface?.requiresSourceBacking == true, panelFontSize)
+                    surface?.requiresSourceBacking == true, panelFontSize, maxPanelWidth)
             }
             val analyzedGeometry = surface?.layoutBounds?.takeUnless { it.isEmpty }?.let(TextGeometry::fromBounds)?.takeIf(::valid)
             val geometry = analyzedGeometry ?: sourceGeometry ?: return RenderDecision(null, RenderingStatus.INVALID_GEOMETRY)
@@ -562,7 +580,7 @@ internal object TranslationTextFitter {
     private fun createLayout(text: String, paint: TextPaint, width: Int, alignment: TextAlignment,
                              breakStrategy: Int = LineBreaker.BREAK_STRATEGY_HIGH_QUALITY,
                              profile: TextLayoutProfile = TextLayoutPolicy.profile(text, ""),
-                             maxLines: Int? = null): StaticLayout {
+                             maxLines: Int? = null, additionalLineSpacing: Float = 0f): StaticLayout {
         paint.textLocales = LocaleList(profile.locale)
         val styled = profile.alignedText(text, alignment)
         return StaticLayout.Builder.obtain(styled, 0, styled.length, paint, width)
@@ -573,14 +591,42 @@ internal object TranslationTextFitter {
             .setBreakStrategy(breakStrategy)
             .setLineBreakConfig(profile.lineBreakConfig)
             .setHyphenationFrequency(profile.hyphenation)
-            .apply { maxLines?.let { setMaxLines(it).setEllipsize(TextUtils.TruncateAt.END) } }
+            .apply {
+                maxLines?.let { setMaxLines(it).setEllipsize(TextUtils.TruncateAt.END) }
+                if (additionalLineSpacing > 0f) setLineSpacing(additionalLineSpacing, 1f)
+            }
             .build()
     }
 
     fun panelParagraph(text: String, profile: TextLayoutProfile, width: Int, size: Float, maxLines: Int? = null): StaticLayout {
         val leadingSide = if (profile.direction.isRtl(text, 0, text.length)) TextAlignment.END else TextAlignment.START
-        return createLayout(text, naturalPaint(size, Color.WHITE, profile), width, leadingSide,
-            LineBreaker.BREAK_STRATEGY_HIGH_QUALITY, profile, maxLines)
+        fun layout(lineSpacing: Float = 0f) = createLayout(text, naturalPaint(size, Color.WHITE, profile), width, leadingSide,
+            LineBreaker.BREAK_STRATEGY_HIGH_QUALITY, profile, maxLines, lineSpacing)
+        val initial = layout()
+        val clearance = panelLineClearance(initial)
+        return if (clearance > 0f) layout(clearance) else initial
+    }
+
+    private fun panelLineClearance(layout: StaticLayout): Float {
+        if (layout.lineCount < 2) return 0f
+        val ink = Rect()
+        var previousBottom: Int? = null
+        var extra = 0
+        for (line in 0 until layout.lineCount) {
+            val start = layout.getLineStart(line)
+            val visibleEnd = layout.getLineVisibleEnd(line)
+            val end = if (layout.getEllipsisCount(line) == 0) visibleEnd
+                else minOf(visibleEnd, start + layout.getEllipsisStart(line))
+            if (end <= start) continue
+            layout.paint.getTextBounds(layout.text, start, end, ink)
+            if (ink.isEmpty) continue
+            val baseline = layout.getLineBaseline(line)
+            val top = baseline + ink.top
+            val bottom = baseline + ink.bottom
+            previousBottom?.let { if (it > top) extra = maxOf(extra, it - top + 1) }
+            previousBottom = maxOf(previousBottom ?: bottom, bottom)
+        }
+        return extra.toFloat()
     }
 
     fun fit(text: String, width: Float, height: Float, foreground: Int,

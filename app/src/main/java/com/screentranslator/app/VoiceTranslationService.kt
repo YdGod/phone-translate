@@ -35,8 +35,12 @@ import com.screentranslator.app.voice.SpeechLanguage
 import com.screentranslator.app.voice.SpeechModels
 import com.screentranslator.app.voice.SpeechRecognizerSession
 import com.screentranslator.app.voice.VoicePcmDownsampler
+import com.screentranslator.app.voice.VoiceSoundWindow
 import com.screentranslator.app.voice.VoiceSubtitleOverlay
+import com.screentranslator.app.voice.VoiceSubtitleSilenceMillis
 import com.screentranslator.app.voice.openVoiceRecorder
+import com.screentranslator.app.voice.voiceSubtitlePages
+import com.screentranslator.app.voice.voiceSubtitleReadingMillis
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -68,7 +72,7 @@ class VoiceTranslationService : Service() {
     private var lastTranslationNoticeAt: Long? = null
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            if (projection != null) failAndStop("应用声音的分享已结束。")
+            if (projection != null) stopWithNotice("应用声音的分享已结束。")
         }
     }
 
@@ -123,13 +127,13 @@ class VoiceTranslationService : Service() {
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: LinkageError) {
-                    failAndStop("此设备无法加载语音识别引擎。")
+                    stopWithNotice("此设备无法加载语音识别引擎。")
                 } catch (_: Exception) {
-                    failAndStop("语音翻译未能继续，请检查音源和模型后重试。")
+                    stopWithNotice("语音翻译未能继续，请检查音源和模型后重试。")
                 }
             }
         } catch (error: Exception) {
-            failAndStop(if (error is SecurityException) "无法开始录音，请重新授权后重试。"
+            stopWithNotice(if (error is SecurityException) "无法开始录音，请重新授权后重试。"
                 else error.message?.take(96) ?: "无法启动语音翻译。")
         }
         return START_NOT_STICKY
@@ -154,17 +158,64 @@ class VoiceTranslationService : Service() {
 
     private suspend fun runSession(language: SpeechLanguage, target: String, settings: AppSettings,
                                    model: File, mediaProjection: MediaProjection?) = coroutineScope {
-        // A slow translator may skip old queued subtitles while capture and recognition continue.
-        val pending = Channel<String>(4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val sound = VoiceSoundWindow()
+        // Neither slow translation nor reading time should stop capture or create a growing backlog.
+        val pending = Channel<VoiceLine>(4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val translated = Channel<VoiceLine>(2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        var recordingStartedAt: Long? = null
+        var startupShownAt: Long? = null
+        var visibleWindow: Long? = null
+        var pageReadableUntil = 0L
+        val silence = launch {
+            while (true) {
+                delay(CAPTION_CHECK_INTERVAL)
+                val now = SystemClock.elapsedRealtime()
+                val startedAt = recordingStartedAt
+                if (startedAt != null && sound.shouldStopSession(now, startedAt)) {
+                    stopWithNotice("连续 10 分钟未收到声音，已结束语音翻译。")
+                    return@launch
+                }
+                val expired = visibleWindow?.let { it != sound.activeAt(now) } == true
+                val startupExpired = startupShownAt?.let { now - it >= VoiceSubtitleSilenceMillis } == true
+                if (expired || startupExpired) {
+                    subtitles?.close()
+                    startupShownAt = null
+                    visibleWindow = null
+                    pageReadableUntil = 0L
+                }
+            }
+        }
+        val presentation = launch {
+            for (line in translated) {
+                for (page in voiceSubtitlePages(line.text)) {
+                    while (visibleWindow == line.window && sound.activeAt(SystemClock.elapsedRealtime()) == line.window) {
+                        val remaining = pageReadableUntil - SystemClock.elapsedRealtime()
+                        if (remaining <= 0) break
+                        delay(minOf(remaining, CAPTION_CHECK_INTERVAL))
+                    }
+                    if (sound.activeAt(SystemClock.elapsedRealtime()) != line.window) break
+                    subtitles?.show(page)
+                    startupShownAt = null
+                    visibleWindow = line.window
+                    pageReadableUntil = SystemClock.elapsedRealtime() + voiceSubtitleReadingMillis(page)
+                }
+            }
+        }
         val translation = launch {
             when {
-                target == language.code -> showTranslations(pending) { it }
-                settings.translationMode == TranslationMode.AI -> showTranslations(pending) { ai.translate(settings, listOf(it)).single() }
+                target == language.code -> translateLines(pending, translated, sound) { it }
+                settings.translationMode == TranslationMode.AI -> translateLines(pending, translated, sound) {
+                    ai.translate(settings, listOf(it)).single()
+                }
                 settings.translationMode == TranslationMode.FIREFOX -> {
                     val source = if (language == SpeechLanguage.JA) "japanese" else "english"
-                    showTranslations(pending) { offline.translate(TranslationMode.FIREFOX, target, listOf(it), source) {}.single() }
+                    translateLines(pending, translated, sound) {
+                        offline.translate(TranslationMode.FIREFOX, target, listOf(it), source) {}.single()
+                    }
                 }
-                else -> offline.withHunyuanTranslator(target) { translate -> showTranslations(pending, translate) }
+                else -> offline.withHunyuanTranslator(target) { translate ->
+                    translateLines(pending, translated, sound, translate)
+                }
             }
         }
         try {
@@ -176,8 +227,11 @@ class VoiceTranslationService : Service() {
                         withContext(Dispatchers.Main.immediate) {
                             recorder = audio
                             startRecording(audio, language)
+                            val now = SystemClock.elapsedRealtime()
+                            recordingStartedAt = now
+                            startupShownAt = now
                         }
-                        readAudio(audio, recognizer, language, pending)
+                        readAudio(audio, recognizer, language, pending, sound)
                     } finally {
                         withContext(NonCancellable + Dispatchers.Main.immediate) {
                             if (recorder === audio) recorder = null
@@ -189,7 +243,10 @@ class VoiceTranslationService : Service() {
             }
         } finally {
             pending.cancel()
+            translated.cancel()
             translation.cancel()
+            presentation.cancel()
+            silence.cancel()
         }
     }
 
@@ -208,7 +265,7 @@ class VoiceTranslationService : Service() {
     }
 
     private suspend fun readAudio(audio: AudioRecord, recognizer: SpeechRecognizerSession, language: SpeechLanguage,
-                                  pending: SendChannel<String>) {
+                                  pending: SendChannel<VoiceLine>, sound: VoiceSoundWindow) {
         val buffer = ShortArray(audio.sampleRate / 10)
         check(audio.sampleRate >= SPEECH_SAMPLE_RATE)
         val downsampler = if (audio.sampleRate > SPEECH_SAMPLE_RATE) VoicePcmDownsampler(audio.sampleRate) else null
@@ -224,31 +281,42 @@ class VoiceTranslationService : Service() {
             }
             val length = downsampler?.convert(buffer, count, samples) ?: count
             if (length == 0) continue
+            val now = SystemClock.elapsedRealtime()
+            sound.observe(samples, length, now)
+            val window = sound.activeAt(now)
             for (segment in recognizer.accept(samples, length)) {
-                if (segment.isNotBlank()) pending.trySend(prepareSpeechText(language, segment))
+                if (window != null && segment.isNotBlank()) {
+                    pending.trySend(VoiceLine(prepareSpeechText(language, segment), window))
+                }
             }
         }
     }
 
-    private suspend fun showTranslations(pending: ReceiveChannel<String>, translate: suspend (String) -> String) {
+    private suspend fun translateLines(pending: ReceiveChannel<VoiceLine>, translated: SendChannel<VoiceLine>,
+                                       sound: VoiceSoundWindow, translate: suspend (String) -> String) {
         for (source in pending) {
+            if (sound.activeAt(SystemClock.elapsedRealtime()) != source.window) continue
             val text = try {
-                translate(source).ifBlank { error("译文为空") }
+                translate(source.text).ifBlank { error("译文为空") }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
                 withContext(Dispatchers.Main.immediate) {
                     val now = SystemClock.elapsedRealtime()
-                    if (lastTranslationNoticeAt?.let { now - it >= 15_000 } != false) {
+                    if (sound.activeAt(now) == source.window && lastTranslationNoticeAt?.let { now - it >= 15_000 } != false) {
                         lastTranslationNoticeAt = now
                         Toast.makeText(this@VoiceTranslationService, "暂时无法翻译，已显示原文。", Toast.LENGTH_SHORT).show()
                     }
                 }
-                "原文 · $source"
+                "原文 · ${source.text}"
             }
-            withContext(Dispatchers.Main.immediate) { subtitles?.show(text) }
+            if (sound.activeAt(SystemClock.elapsedRealtime()) == source.window) {
+                translated.trySend(source.copy(text = text))
+            }
         }
     }
+
+    private data class VoiceLine(val text: String, val window: Long)
 
     private fun publishStatus(message: String) {
         statusText = message
@@ -269,7 +337,7 @@ class VoiceTranslationService : Service() {
             .addAction(Notification.Action.Builder(null, "结束语音翻译", stop).build()).build()
     }
 
-    private fun failAndStop(message: String) {
+    private fun stopWithNotice(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         stopSelf()
     }
@@ -309,6 +377,7 @@ class VoiceTranslationService : Service() {
         private const val EXTRA_PROJECTION = "voice_projection"
         private const val CHANNEL = "voice_translation"
         private const val NOTIFICATION_ID = 1003
+        private const val CAPTION_CHECK_INTERVAL = 150L
 
         @Volatile var running = false
             private set

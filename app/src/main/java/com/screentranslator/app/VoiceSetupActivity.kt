@@ -32,7 +32,10 @@ import com.screentranslator.app.data.TranslationMode
 import com.screentranslator.app.ui.AppAppearance
 import com.screentranslator.app.ui.StyleSurfaces
 import com.screentranslator.app.voice.SpeechLanguage
+import com.screentranslator.app.voice.SpeechModelProgress
+import com.screentranslator.app.voice.SpeechModelStage
 import com.screentranslator.app.voice.SpeechModels
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -45,7 +48,10 @@ import kotlinx.coroutines.launch
 /** Chooses a local recognizer and grants the capture permissions for one voice session. */
 class VoiceSetupActivity : Activity() {
     private enum class SoundSource(val label: String) { MICROPHONE("麦克风"), PLAYBACK("应用播放声音") }
-    private enum class StartStep { NONE, OVERLAY, RECORD_AUDIO, PROJECTION, SERVICE }
+    private enum class StartStep {
+        NONE, START_WHEN_VISIBLE, NEEDS_SETTINGS, EDIT_SETTINGS, EDIT_SETTINGS_TO_START,
+        OVERLAY, RECORD_AUDIO, PROJECTION, SERVICE,
+    }
     private data class SettingsIssue(val message: String, val servicePage: Boolean = false)
     private data class PendingCapture(val projectionResult: Intent?)
 
@@ -70,12 +76,12 @@ class VoiceSetupActivity : Activity() {
     private var soundSource = SoundSource.MICROPHONE
     private var settings: AppSettings? = null
     private var step = StartStep.NONE
+    private var resumed = false
     private var pendingCapture: PendingCapture? = null
     private var downloadJob: Job? = null
     private var downloadStatus: String? = null
     private var downloadFailed = false
-    private var downloadedBytes = 0L
-    private var totalBytes = 0L
+    private var downloadProgress = SpeechModelProgress(SpeechModelStage.DOWNLOADING, 0L, 0L)
     private var downloadGeneration = 0
     private var startError: String? = null
     private val startTimeout = Runnable {
@@ -94,13 +100,15 @@ class VoiceSetupActivity : Activity() {
         super.onCreate(savedInstanceState)
         language = SpeechLanguage.fromCode(savedInstanceState?.getString("language") ?: preferences.getString("language", null))
             ?: SpeechLanguage.EN
-        soundSource = SoundSource.entries.firstOrNull { it.name == savedInstanceState?.getString("source") }
+        val savedSource = savedInstanceState?.getString("source") ?: preferences.getString("source", null)
+        soundSource = SoundSource.entries.firstOrNull { it.name == savedSource }
             ?: SoundSource.MICROPHONE
         step = StartStep.entries.firstOrNull { it.name == savedInstanceState?.getString("step") } ?: StartStep.NONE
+        readStartRequest(intent)
         if (savedInstanceState?.getBoolean("awaiting_window_focus") == true) {
             pendingCapture = PendingCapture(savedInstanceState.getParcelable("projection_result", Intent::class.java))
         }
-        if (savedInstanceState?.getBoolean("download_in_progress") == true) downloadStatus = "下载已暂停，可以继续下载。"
+        if (savedInstanceState?.getBoolean("download_in_progress") == true) downloadStatus = "模型准备已暂停，可以继续。"
         window.setDecorFitsSystemWindows(false)
         buildUi()
     }
@@ -112,6 +120,7 @@ class VoiceSetupActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         settings = runCatching { repository.load() }.getOrNull()
         if (step == StartStep.SERVICE) {
             if (VoiceTranslationService.running) {
@@ -124,6 +133,16 @@ class VoiceSetupActivity : Activity() {
             }
         }
         refresh()
+        start.post { continueWhenVisible() }
+    }
+
+    override fun onPause() {
+        resumed = false
+        if (!isChangingConfigurations && (step == StartStep.START_WHEN_VISIBLE || step == StartStep.NEEDS_SETTINGS || pendingCapture != null)) {
+            pendingCapture = null
+            step = StartStep.NONE
+        }
+        super.onPause()
     }
 
     override fun onStop() {
@@ -145,11 +164,16 @@ class VoiceSetupActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus || isFinishing || isDestroyed) return
-        pendingCapture?.let {
-            pendingCapture = null
-            startVoice(it.projectionResult)
-        }
+        if (hasFocus) continueWhenVisible()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (step == StartStep.START_WHEN_VISIBLE || step == StartStep.NEEDS_SETTINGS) step = StartStep.NONE
+        readStartRequest(intent)
+        refresh()
+        continueWhenVisible()
     }
 
     override fun onDestroy() {
@@ -198,7 +222,7 @@ class VoiceSetupActivity : Activity() {
         modelProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
             progressTintList = ColorStateList.valueOf(appearance.accent)
-            contentDescription = "语音模型下载进度"
+            contentDescription = "语音模型准备进度"
         }
         languageCard.addView(modelProgress, layout(top = 6))
         modelAction = button("下载语音模型") {
@@ -210,6 +234,7 @@ class VoiceSetupActivity : Activity() {
         SoundSource.entries.forEach { source ->
             val choice = button(source.label) {
                 soundSource = source
+                preferences.edit().putString("source", source.name).apply()
                 startError = null
                 refresh()
             }
@@ -222,7 +247,9 @@ class VoiceSetupActivity : Activity() {
         val targetCard = card(content, "译文设置")
         targetStatus = label("", 14f)
         targetCard.addView(targetStatus, layout(top = 8))
-        settingsAction = button("修改翻译设置") { openSettings(settingsIssue()?.servicePage == true) }
+        settingsAction = button("修改翻译设置") {
+            openSettings(settingsIssue()?.servicePage == true, continueStart = step == StartStep.NEEDS_SETTINGS)
+        }
         targetCard.addView(settingsAction, layout(top = 8))
 
         sessionStatus = label("", 13f).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
@@ -258,27 +285,32 @@ class VoiceSetupActivity : Activity() {
     }
 
     private fun download(selection: SpeechLanguage) {
-        downloadedBytes = 0L
-        totalBytes = selection.downloadBytes
+        downloadProgress = SpeechModelProgress(SpeechModelStage.DOWNLOADING, 0L, selection.downloadBytes)
+        val latestStage = AtomicReference(SpeechModelStage.DOWNLOADING)
         downloadStatus = null
         downloadFailed = false
         val generation = ++downloadGeneration
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                models.download(selection) { processed, total ->
+                models.download(selection) { event: SpeechModelProgress ->
+                    latestStage.set(event.stage)
                     scope.launch progress@{
                         if (downloadJob == null || generation != downloadGeneration) return@progress
-                        downloadedBytes = processed
-                        totalBytes = total
+                        downloadProgress = event
                         renderModel()
                     }
                 }
             } catch (cancelled: CancellationException) {
-                downloadStatus = "下载已取消，可以继续下载。"
+                downloadStatus = "模型准备已取消，可以继续。"
                 throw cancelled
             } catch (_: Exception) {
                 downloadFailed = true
-                downloadStatus = "下载失败，请检查网络和可用存储空间后重试。"
+                downloadStatus = when (latestStage.get()) {
+                    SpeechModelStage.DOWNLOADING -> "下载失败，请检查网络和可用存储空间后重试。"
+                    SpeechModelStage.VERIFYING -> "模型校验失败，请重试。"
+                    SpeechModelStage.EXTRACTING -> "解包失败，请检查可用存储空间后重试。"
+                    SpeechModelStage.INSTALLING -> "安装失败，请检查可用存储空间后重试。"
+                }
             } finally {
                 downloadJob = null
                 if (!isDestroyed && !isFinishing) refresh()
@@ -291,7 +323,7 @@ class VoiceSetupActivity : Activity() {
 
     private fun refresh() {
         val running = VoiceTranslationService.running
-        val editable = speechSupported && !running && step == StartStep.NONE && downloadJob == null
+        val editable = speechSupported && isSetupEditable() && downloadJob == null
         languageButtons.forEach { (option, view) -> updateChoice(view, option == language, editable) }
         sourceButtons.forEach { (option, view) -> updateChoice(view, option == soundSource, editable) }
         sourceHint.text = if (soundSource == SoundSource.PLAYBACK) "仅听取允许录制的应用播放声音。"
@@ -306,38 +338,53 @@ class VoiceSetupActivity : Activity() {
             issue?.message?.let { append("\n$it") }
         }
         targetStatus.setTextColor(if (issue == null) appearance.secondary else appearance.danger)
-        settingsAction.isEnabled = step == StartStep.NONE && downloadJob == null
+        settingsAction.isEnabled = isSetupEditable() && downloadJob == null
         sessionStatus.text = when {
-            running -> VoiceTranslationService.statusText.ifBlank { "正在听取声音" }
+            running -> VoiceTranslationService.statusText.ifBlank { "正在听取声音" } + "\n更改将在下一次语音翻译时生效。"
             step == StartStep.SERVICE -> "正在启动语音翻译…"
             else -> startError.orEmpty()
         }
         sessionStatus.visibility = if (sessionStatus.text.isEmpty()) View.GONE else View.VISIBLE
         sessionStatus.setTextColor(if (startError != null && !running) appearance.danger else appearance.secondary)
         start.text = if (running) "结束语音翻译" else "开始语音翻译"
-        start.isEnabled = running || (editable && issue == null)
+        start.isEnabled = running || (editable && models.isInstalled(language))
     }
 
     private fun renderModel() {
         val downloading = downloadJob != null
         val installed = models.isInstalled(language)
+        val progress = downloadProgress
+        val determinate = progress.total > 0 && (progress.stage == SpeechModelStage.DOWNLOADING ||
+            progress.stage == SpeechModelStage.EXTRACTING)
+        val bytes = progress.bytes.coerceIn(0L, progress.total.coerceAtLeast(0L))
         modelStatus.text = when {
             !speechSupported -> "语音识别需要在 64 位进程中运行。"
-            downloading -> "正在下载${language.label}模型 ${size(downloadedBytes)} / ${size(totalBytes)}"
+            downloading -> {
+                val phase = when (progress.stage) {
+                    SpeechModelStage.DOWNLOADING -> "正在下载"
+                    SpeechModelStage.VERIFYING -> "正在校验"
+                    SpeechModelStage.EXTRACTING -> "正在解包"
+                    SpeechModelStage.INSTALLING -> "正在安装"
+                }
+                val count = if (determinate) " ${size(bytes)} / ${size(progress.total)}" else "…"
+                "$phase${language.label}模型$count"
+            }
             installed -> "${language.label}识别模型已安装"
             downloadStatus != null -> downloadStatus
             else -> "${language.label}模型尚未安装 · 约 ${size(language.downloadBytes)}"
         }
         modelStatus.setTextColor(if (downloadFailed) appearance.danger else appearance.secondary)
         modelProgress.visibility = if (downloading) View.VISIBLE else View.GONE
-        modelProgress.progress = if (totalBytes > 0) (downloadedBytes * 1000 / totalBytes).toInt().coerceIn(0, 1000) else 0
+        modelProgress.isIndeterminate = downloading && !determinate
+        modelProgress.progress = if (determinate) (bytes * 1000 / progress.total).toInt() else 0
         modelAction.text = when {
-            downloading -> "取消下载"
-            downloadFailed -> "重试下载"
+            downloading && progress.stage == SpeechModelStage.DOWNLOADING -> "取消下载"
+            downloading -> "取消安装"
+            downloadFailed -> "重试"
             else -> "下载语音模型"
         }
         modelAction.visibility = if (!speechSupported || (installed && !downloading)) View.GONE else View.VISIBLE
-        modelAction.isEnabled = !VoiceTranslationService.running && step == StartStep.NONE
+        modelAction.isEnabled = isSetupEditable()
     }
 
     private fun settingsIssue(): SettingsIssue? {
@@ -367,21 +414,52 @@ class VoiceSetupActivity : Activity() {
         }
     }
 
-    private fun openSettings(servicePage: Boolean) {
-        startActivity(Intent(this, MainActivity::class.java)
+    private fun isSetupEditable() = step == StartStep.NONE || step == StartStep.NEEDS_SETTINGS
+
+    private fun readStartRequest(request: Intent) {
+        val autoStart = request.getBooleanExtra(EXTRA_START_IMMEDIATELY, false)
+        request.removeExtra(EXTRA_START_IMMEDIATELY)
+        if (autoStart && isSetupEditable()) step = StartStep.START_WHEN_VISIBLE
+    }
+
+    private fun hasVisibleWindow() = resumed && hasWindowFocus() && !isFinishing && !isDestroyed
+
+    private fun continueWhenVisible() {
+        if (!hasVisibleWindow()) return
+        pendingCapture?.let {
+            pendingCapture = null
+            startVoice(it.projectionResult)
+            return
+        }
+        if (step != StartStep.START_WHEN_VISIBLE) return
+        step = StartStep.NONE
+        if (!speechSupported || VoiceTranslationService.running || downloadJob != null || !models.isInstalled(language)) {
+            refresh()
+            return
+        }
+        if (settingsIssue() != null) {
+            step = StartStep.NEEDS_SETTINGS
+            refresh()
+            return
+        }
+        beginStart()
+    }
+
+    private fun openSettings(servicePage: Boolean, continueStart: Boolean) {
+        if (!hasVisibleWindow()) return
+        step = if (continueStart) StartStep.EDIT_SETTINGS_TO_START else StartStep.EDIT_SETTINGS
+        refresh()
+        startActivityForResult(Intent(this, MainActivity::class.java)
             .setAction(MainActivity.ACTION_OPEN_VOICE_SETTINGS)
             .putExtra(MainActivity.EXTRA_VOICE_SERVICES_PAGE, servicePage)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-        finish()
+            .putExtra(MainActivity.EXTRA_RETURN_TO_VOICE_SETUP, true)
+            .putExtra(MainActivity.EXTRA_VOICE_SOURCE_LANGUAGE, language.code), REQUEST_SETTINGS)
     }
 
     private fun beginStart() {
-        if (step != StartStep.NONE || downloadJob != null) return
-        if (!models.isInstalled(language)) {
-            confirmDownload()
-            return
-        }
-        if (settingsIssue() != null) return
+        if (!isSetupEditable() || !hasVisibleWindow() || downloadJob != null || !models.isInstalled(language)) return
+        settingsIssue()?.let { issue -> openSettings(issue.servicePage, continueStart = true); return }
+        step = StartStep.NONE
         startError = null
         if (!Settings.canDrawOverlays(this)) {
             AlertDialog.Builder(this)
@@ -427,17 +505,33 @@ class VoiceSetupActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (isFinishing || isDestroyed) return
         when (requestCode) {
-            REQUEST_OVERLAY -> if (Settings.canDrawOverlays(this)) requestRecording()
-                else showStartError("尚未开启悬浮窗权限，无法显示字幕。")
-            REQUEST_PROJECTION -> if (resultCode == RESULT_OK && data != null) startVoice(data)
+            REQUEST_SETTINGS -> if (step == StartStep.EDIT_SETTINGS || step == StartStep.EDIT_SETTINGS_TO_START) {
+                val shouldContinue = step == StartStep.EDIT_SETTINGS_TO_START && resultCode == RESULT_OK
+                settings = runCatching { repository.load() }.getOrNull()
+                step = if (shouldContinue) StartStep.START_WHEN_VISIBLE else StartStep.NONE
+                refresh()
+                continueWhenVisible()
+            }
+            REQUEST_OVERLAY -> if (step == StartStep.OVERLAY) {
+                if (Settings.canDrawOverlays(this)) {
+                    step = StartStep.START_WHEN_VISIBLE
+                    continueWhenVisible()
+                } else showStartError("尚未开启悬浮窗权限，无法显示字幕。")
+            }
+            REQUEST_PROJECTION -> if (step == StartStep.PROJECTION) {
+                if (resultCode == RESULT_OK && data != null) startVoice(data)
                 else showStartError("未授权听取播放声音。可重试，或切换为麦克风。")
+            }
         }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQUEST_RECORDING || isFinishing || isDestroyed) return
-        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) requestProjectionOrStart()
+        if (requestCode != REQUEST_RECORDING || step != StartStep.RECORD_AUDIO || isFinishing || isDestroyed) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            step = StartStep.START_WHEN_VISIBLE
+            continueWhenVisible()
+        }
         else {
             showStartError("尚未授权录音，无法听取声音。")
             if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
@@ -461,7 +555,7 @@ class VoiceSetupActivity : Activity() {
         }
         step = StartStep.SERVICE
         refresh()
-        if (!hasWindowFocus()) {
+        if (!hasVisibleWindow()) {
             pendingCapture = PendingCapture(projectionResult)
             return
         }
@@ -538,8 +632,11 @@ class VoiceSetupActivity : Activity() {
         private const val REQUEST_OVERLAY = 2401
         private const val REQUEST_RECORDING = 2402
         private const val REQUEST_PROJECTION = 2403
+        private const val REQUEST_SETTINGS = 2404
+        private const val EXTRA_START_IMMEDIATELY = "start_voice_immediately"
 
-        internal fun launchIntent(context: Context) = Intent(context, VoiceSetupActivity::class.java).apply {
+        internal fun launchIntent(context: Context, startImmediately: Boolean = false) = Intent(context, VoiceSetupActivity::class.java).apply {
+            putExtra(EXTRA_START_IMMEDIATELY, startImmediately)
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

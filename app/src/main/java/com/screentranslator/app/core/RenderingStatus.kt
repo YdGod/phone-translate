@@ -7,6 +7,7 @@ enum class RenderingStatus {
     UNCHANGED,
     NO_TRANSLATION,
     INVALID_GEOMETRY,
+    PANEL_NOT_PLACED,
     PENDING_LAYOUT;
 
     /** Adapted text is on screen, even when it uses a smaller font or a local expanded box. */
@@ -22,12 +23,14 @@ data class RenderingSummary(
     val noTranslation: Int = 0,
     val invalidGeometry: Int = 0,
     val pending: Int = 0,
+    val panelNotPlaced: Int = 0,
 ) {
-    val unshown: Int get() = invalidGeometry
+    val unshown: Int get() = invalidGeometry + panelNotPlaced
 
     val statusSuffix: String get() = buildString {
         if (adapted > 0) append(" · 已适配显示 $adapted 处")
         if (invalidGeometry > 0) append(" · ${invalidGeometry}处坐标无效，请重新识别")
+        if (panelNotPlaced > 0) append(" · ${panelNotPlaced}处黑框空间不足，点小球查看完整译文")
     }
 
     companion object {
@@ -39,6 +42,7 @@ data class RenderingSummary(
             noTranslation = statuses.count { it == RenderingStatus.NO_TRANSLATION },
             invalidGeometry = statuses.count { it == RenderingStatus.INVALID_GEOMETRY },
             pending = statuses.count { it == RenderingStatus.PENDING_LAYOUT },
+            panelNotPlaced = statuses.count { it == RenderingStatus.PANEL_NOT_PLACED },
         )
     }
 }

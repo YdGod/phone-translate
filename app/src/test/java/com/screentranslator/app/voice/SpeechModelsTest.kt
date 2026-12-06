@@ -117,9 +117,16 @@ class SpeechModelsTest {
             val model = SpeechModel(MODEL_ID, listOf(asset(NAME, modelBytes, emptyList())), archive)
             val root = temporary.newFolder()
             val models = SpeechModels(root, OkHttpClient(), mapOf(SpeechLanguage.EN to model))
+            val progress = mutableListOf<SpeechModelProgress>()
 
-            installCheckingProgress(models)
+            models.download(SpeechLanguage.EN) { update: SpeechModelProgress ->
+                assertFalse(models.isInstalled(SpeechLanguage.EN))
+                progress += update
+            }
 
+            assertEquals(SpeechModelStage.entries, progress.map { it.stage }.distinct())
+            assertTrue(progress.any { it.stage == SpeechModelStage.VERIFYING && it.bytes == it.total })
+            assertTrue(models.isInstalled(SpeechLanguage.EN))
             val installed = models.modelDirectory(SpeechLanguage.EN)
             assertEquals(setOf(NAME, ".verified"), installed.list().orEmpty().toSet())
             assertEquals("official model", File(installed, NAME).readText())

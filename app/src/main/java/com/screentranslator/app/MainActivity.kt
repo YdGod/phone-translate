@@ -106,7 +106,9 @@ class MainActivity : Activity() {
     private var captureAfterPermissions = false
     private var leavingForSystemUi = false
     private var closingApp = false
+    private var settingsVisit = 0
     private val flow by lazy { getSharedPreferences("app_flow", MODE_PRIVATE) }
+    private val returnsToVoiceSetup get() = intent.getBooleanExtra(EXTRA_RETURN_TO_VOICE_SETUP, false)
     private lateinit var loadedSettings: AppSettings
     private data class Draft(val settings: AppSettings, val baseline: AppSettings, val page: Int)
     private val sessionRefresh = object : Runnable {
@@ -300,10 +302,7 @@ class MainActivity : Activity() {
         connection.addView(networkProgress, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(12) })
         connectionStatus = label("可自动读取模型；接口不支持时，也可手动填写。", 12f, secondary)
         connection.addView(connectionStatus, layout(top = 14))
-        saveButton = button("保存设置") { saveSettings {
-            if (selectedTranslationMode() == TranslationMode.AI) showConnectionStatus("设置已保存。运行中的翻译会使用新设置。")
-            toast("设置已保存")
-        } }
+        saveButton = button(if (returnsToVoiceSetup) "保存并返回" else "保存设置") { saveChanges() }
         connection.addView(label("密钥加密保存在本机。识别文字会发送至你配置的接口，截图不上传。", 12f, secondary), layout(top = 14))
         offlineCard = card(service)
         localModeTitle = label("", 17f, foreground, true)
@@ -534,6 +533,36 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun saveChanges() {
+        if (!returnsToVoiceSetup) {
+            saveSettings {
+                if (selectedTranslationMode() == TranslationMode.AI) {
+                    showConnectionStatus(if (VoiceTranslationService.running) "设置已保存。下次开始语音翻译时使用。"
+                        else "设置已保存。运行中的翻译会使用新设置。")
+                }
+                toast("设置已保存")
+            }
+            return
+        }
+        val config = collectSettings()
+        val source = SpeechLanguage.fromCode(intent.getStringExtra(EXTRA_VOICE_SOURCE_LANGUAGE))
+        val needsTranslation = source?.code != LanguageCatalog.tagFor(config.targetLanguage)
+        if (needsTranslation && config.translationMode == TranslationMode.FIREFOX &&
+            (source == SpeechLanguage.KO || source == SpeechLanguage.RU)) {
+            showPage(0)
+            toast("此语言组合请选择 AI 或混元。")
+            return
+        }
+        val visit = settingsVisit
+        saveSettings(requireCredentials = needsTranslation, allowVoiceTranscriptTarget = true) { returnToVoiceSetup(visit) }
+    }
+
+    private fun returnToVoiceSetup(visit: Int) {
+        if (visit != settingsVisit || !returnsToVoiceSetup || !isSettingsVisible || !hasWindowFocus() || isFinishing || isDestroyed) return
+        setResult(RESULT_OK)
+        finish()
+    }
+
     private fun loadModels() {
         if (busy) return
         val settings = collectSettings()
@@ -589,12 +618,15 @@ class MainActivity : Activity() {
 
     private fun prepareHunyuan(message: String, prepare: suspend () -> Unit) {
         if (busy) return
+        val visit = settingsVisit
         scope.launch {
             setBusy(true)
             offlineStatus.setTextColor(secondary)
             offlineStatus.text = message
+            var installed = false
             try {
                 prepare()
+                installed = true
                 offlineStatus.text = "混元模型已安装，可断网使用。"
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -605,6 +637,7 @@ class MainActivity : Activity() {
                 offlineStatus.announceForAccessibility(offlineStatus.text)
                 setBusy(false)
             }
+            if (installed && returnsToVoiceSetup && collectSettings() == loadedSettings) returnToVoiceSetup(visit)
         }
     }
 
@@ -662,13 +695,16 @@ class MainActivity : Activity() {
 
     private fun openVoiceSetup() {
         if (busy) return
-        val launch = { startActivity(VoiceSetupActivity.launchIntent(this)) }
+        val launch = {
+            if (isSettingsVisible && !isFinishing && !isDestroyed) startActivity(VoiceSetupActivity.launchIntent(this))
+        }
         if (VoiceTranslationService.running || collectSettings() == loadedSettings) launch()
         else saveSettings(requireCredentials = false, allowVoiceTranscriptTarget = true, onSaved = launch)
     }
 
     private fun showVoiceTranslationSettings(request: Intent) {
         request.action = null
+        saveButton.text = if (returnsToVoiceSetup) "保存并返回" else "保存设置"
         showPage(if (request.getBooleanExtra(EXTRA_VOICE_SERVICES_PAGE, false)) 1 else 0)
     }
 
@@ -833,7 +869,7 @@ class MainActivity : Activity() {
         }
         if (::voice.isInitialized) {
             voice.isEnabled = !busy && !capturePending
-            voice.visibility = if (voiceRunning) View.GONE else View.VISIBLE
+            voice.visibility = if (voiceRunning || returnsToVoiceSetup) View.GONE else View.VISIBLE
         }
         stop.isEnabled = running || voiceRunning
         stop.visibility = if (running || voiceRunning) View.VISIBLE else View.GONE
@@ -884,6 +920,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        settingsVisit++
         isSettingsVisible = false
         sessionStatus.removeCallbacks(sessionRefresh)
         super.onPause()
@@ -891,11 +928,12 @@ class MainActivity : Activity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!leavingForSystemUi && !closingApp) showStandbyBubble()
+        if (!leavingForSystemUi && !closingApp && !returnsToVoiceSetup) showStandbyBubble()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (returnsToVoiceSetup && intent.action != ACTION_REQUEST_CAPTURE && intent.action != ACTION_OPEN_VOICE_SETTINGS) return
         setIntent(intent)
         if (intent.action == ACTION_REQUEST_CAPTURE) {
             window.decorView.post { if (!isFinishing && !isDestroyed) handleCaptureRequest(intent) }
@@ -914,6 +952,7 @@ class MainActivity : Activity() {
     }
 
     private fun minimizeToBubble() {
+        if (returnsToVoiceSetup) { finish(); return }
         if (capturePending) return
         showStandbyBubble()
         moveTaskToBack(true)
@@ -1104,6 +1143,8 @@ class MainActivity : Activity() {
         const val ACTION_REQUEST_CAPTURE = "com.screentranslator.app.REQUEST_CAPTURE"
         internal const val ACTION_OPEN_VOICE_SETTINGS = "com.screentranslator.app.OPEN_VOICE_SETTINGS"
         internal const val EXTRA_VOICE_SERVICES_PAGE = "open_voice_services_page"
+        internal const val EXTRA_RETURN_TO_VOICE_SETUP = "return_to_voice_setup"
+        internal const val EXTRA_VOICE_SOURCE_LANGUAGE = "voice_source_language"
         @Volatile var isSettingsVisible: Boolean = false
             private set
         private const val REQUEST_NOTIFICATIONS = 1002

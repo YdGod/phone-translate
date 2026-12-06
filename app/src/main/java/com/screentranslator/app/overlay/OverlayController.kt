@@ -171,6 +171,12 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         if (!original) renderTranslation()
     }
 
+    internal fun updateBlackPanelPositions(items: List<ScreenText>, width: Int, height: Int, region: NormalizedCaptureRegion) {
+        if (!settings.blackPanelEmbedding || region != sourceRegion || width != sourceW || height != sourceH) return
+        val relocated = relocateBlackPanelBlocks(blocks, items) ?: return
+        show(relocated, width, height, region)
+    }
+
     private fun renderTranslation() = layer.show(blocks, sourceW, sourceH, settings.blackPanelEmbedding, sourceRegion)
 
     fun clear() { blocks = emptyList(); layer.clear() }
@@ -214,7 +220,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         divider(content)
         addButton(content, "语音翻译", quiet = true) {
             closePanel()
-            runCatching { service.startActivity(VoiceSetupActivity.launchIntent(service)) }.onFailure {
+            runCatching { service.startActivity(VoiceSetupActivity.launchIntent(service, startImmediately = true)) }.onFailure {
                 Toast.makeText(service, "未能打开语音翻译，请从随屏翻首页进入。", Toast.LENGTH_LONG).show()
             }
         }
@@ -241,6 +247,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
             val displayNote = when (layer.lastRenderingStatuses.getOrNull(index)) {
                 RenderingStatus.DISPLAYED_ADAPTED -> "已在画面适配显示，也可在这里放大阅读"
                 RenderingStatus.INVALID_GEOMETRY -> "文字坐标无效，请重新识别；完整译文保留在这里"
+                RenderingStatus.PANEL_NOT_PLACED -> "原处周围空间不足，可在这里阅读译文"
                 else -> null
             }
             displayNote?.let { entry.addView(label(it, 12f).apply { setTextColor(appearance.secondary) }) }
@@ -407,4 +414,21 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
             canvas.drawText(label, width / 2f, baseline, paint)
         }
     }
+}
+
+/** Reuses translations only when a new OCR frame has the same original blocks in the same order. */
+internal fun relocateBlackPanelBlocks(previous: List<ScreenText>, observed: List<ScreenText>): List<ScreenText>? {
+    if (previous.size != observed.size || previous.indices.any { previous[it].text != observed[it].text }) return null
+    var moved = false
+    val relocated = previous.mapIndexed { index, old ->
+        val latest = observed[index]
+        val x = abs(latest.bounds.exactCenterX() - old.bounds.exactCenterX())
+        val y = abs(latest.bounds.exactCenterY() - old.bounds.exactCenterY())
+        // Keep the previous center through small OCR fluctuations across otherwise stable frames.
+        if (maxOf(x, y) <= 4f) old else {
+            moved = true
+            latest.copy(translated = old.translated, targetLanguageTag = old.targetLanguageTag)
+        }
+    }
+    return relocated.takeIf { moved }
 }

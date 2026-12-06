@@ -246,13 +246,14 @@ class BubbleService : Service() {
             content.addView(status, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
             if (voiceRunning) {
                 addButton(content, "返回屏幕翻译", primary = true) { openMain(requestCapture = true) }
+                addButton(content, "语音设置") { openVoiceSetup(startImmediately = false) }
                 addButton(content, "结束语音翻译", destructive = true) {
                     closeMenu()
                     stopService(Intent(this, VoiceTranslationService::class.java))
                 }
             } else {
                 addButton(content, "开启翻译", primary = true) { openMain(requestCapture = true) }
-                addButton(content, "语音翻译") { openVoiceSetup() }
+                addButton(content, "语音翻译") { openVoiceSetup(startImmediately = true) }
                 addButton(content, "框选翻译区域") { showRegionSelector() }
                 if (region != "full") addButton(content, "恢复全屏") {
                     settings.captureRegion = "full"
@@ -358,9 +359,9 @@ class BubbleService : Service() {
         }
     }
 
-    private fun openVoiceSetup() {
+    private fun openVoiceSetup(startImmediately: Boolean) {
         closeMenu()
-        runCatching { startActivity(VoiceSetupActivity.launchIntent(this)) }.onFailure {
+        runCatching { startActivity(VoiceSetupActivity.launchIntent(this, startImmediately)) }.onFailure {
             toast(this, "未能打开语音翻译，请从随屏翻首页进入。")
         }
     }

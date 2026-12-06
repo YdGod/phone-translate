@@ -220,7 +220,11 @@ class TranslationService : Service(), OverlayController.Callbacks {
                 if (config != settings || panelOpen || !targetVisible || destroyed) return@launch
                 val ocrMs = SystemClock.elapsedRealtime() - started
                 when (regionText.observe(blocks.map { it.text })) {
-                    RegionTextGate.Change.SAME -> Unit
+                    RegionTextGate.Change.SAME -> {
+                        if (request?.isCompleted != false) {
+                            overlays.updateBlackPanelPositions(blocks, frameSize.width, frameSize.height, region)
+                        }
+                    }
                     RegionTextGate.Change.CLEARED -> {
                         replaceRegionText()
                         recognizedBlocks = 0
@@ -462,7 +466,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
         val frameSize = lastBitmap?.takeUnless { it.isRecycled }?.let { "${it.width}×${it.height}" } ?: "暂无"
         diagnosticSummary = "接收画面 $receivedFrames · 有效采样 $cleanFrames · 最近识别 $recognizedBlocks 区域 · 译文有变化 $translatedBlocks 区域 · 原样保留 $unchangedBlocks 区域\n" +
             "原文语言 ${LanguageCatalog.sourceScripts.getValue(config.ocrScript)} · 识别范围 $regionName · 最近截图 $frameSize\n" +
-            "画面显示 ${renderingSummary.displayed} · 适配显示 ${renderingSummary.adapted} · 坐标无效 ${renderingSummary.invalidGeometry} · 等待译文 ${renderingSummary.noTranslation}\n" +
+            "画面显示 ${renderingSummary.displayed} · 适配显示 ${renderingSummary.adapted} · 黑框空间不足 ${renderingSummary.panelNotPlaced} · 坐标无效 ${renderingSummary.invalidGeometry} · 等待译文 ${renderingSummary.noTranslation}\n" +
             "$timingSummary\n${ocr.lastEnhancementSummary}"
     }
 

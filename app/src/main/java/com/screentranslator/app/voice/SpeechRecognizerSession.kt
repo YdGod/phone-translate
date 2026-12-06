@@ -31,7 +31,9 @@ internal interface SpeechRecognizerSession : AutoCloseable {
 
 private const val SampleRate = 16_000
 private const val FrameSamples = SampleRate / 10
-private const val MaximumSegmentSeconds = 15f
+private const val SherpaMaximumSegmentSeconds = 8f
+// Moonshine 0.1.6 starts fading its VAD score at two thirds of this limit, around seven seconds.
+private const val MoonshineVadMaximumSegmentSeconds = 10.5f
 
 private inline fun ShortArray.forEachFrame(count: Int, consume: (FloatArray) -> Unit) {
     require(count in 0..size)
@@ -98,7 +100,7 @@ private class SherpaSession private constructor(
                 endpointConfig = EndpointConfig(
                     rule1 = EndpointRule(false, 3f, 0f),
                     rule2 = EndpointRule(true, 0.6f, 0f),
-                    rule3 = EndpointRule(true, 0f, MaximumSegmentSeconds),
+                    rule3 = EndpointRule(true, 0f, SherpaMaximumSegmentSeconds),
                 ),
                 enableEndpoint = true,
                 decodingMethod = "greedy_search",
@@ -133,9 +135,9 @@ private class MoonshineSession private constructor(
                     "日语识别未能返回转写结果。"
                 }
                 for (line in transcript.lines) {
-                    if (!line.isComplete || !emittedLines.add(line.id)) continue
-                    val text = line.text.trim()
-                    if (text.isNotEmpty()) add(text)
+                    if (!line.isComplete) continue
+                    val text = line.text.orEmpty().trim()
+                    if (text.isNotEmpty() && emittedLines.add(line.id)) add(text)
                 }
             }
         }
@@ -166,6 +168,7 @@ private class MoonshineSession private constructor(
                 TranscriberOption("max_tokens_per_second", "13.0"),
                 TranscriberOption("ort_providers", "CPU"),
                 TranscriberOption("return_audio_data", "false"),
+                TranscriberOption("vad_max_segment_duration", MoonshineVadMaximumSegmentSeconds.toString()),
             )
             val recognizer = checkMoonshine(JNI.moonshineLoadTranscriberFromFiles(
                 directory.absolutePath, JNI.MOONSHINE_MODEL_ARCH_TINY_STREAMING, options,
