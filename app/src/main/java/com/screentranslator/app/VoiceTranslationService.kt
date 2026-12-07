@@ -8,8 +8,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
@@ -26,10 +28,10 @@ import android.widget.Toast
 import com.screentranslator.app.data.AppSettings
 import com.screentranslator.app.data.DeepSeekClient
 import com.screentranslator.app.data.HunyuanModel
-import com.screentranslator.app.data.LanguageCatalog
 import com.screentranslator.app.data.OfflineTranslationClient
 import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.data.TranslationMode
+import com.screentranslator.app.voice.LiveVoiceTranslation
 import com.screentranslator.app.voice.SPEECH_SAMPLE_RATE
 import com.screentranslator.app.voice.SpeechLanguage
 import com.screentranslator.app.voice.SpeechModels
@@ -38,6 +40,7 @@ import com.screentranslator.app.voice.VoicePcmDownsampler
 import com.screentranslator.app.voice.VoiceSoundWindow
 import com.screentranslator.app.voice.VoiceSubtitleOverlay
 import com.screentranslator.app.voice.VoiceSubtitleSilenceMillis
+import com.screentranslator.app.voice.VoiceTranslationSettings
 import com.screentranslator.app.voice.openVoiceRecorder
 import com.screentranslator.app.voice.voiceSubtitlePages
 import com.screentranslator.app.voice.voiceSubtitleReadingMillis
@@ -65,6 +68,13 @@ class VoiceTranslationService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val ai = DeepSeekClient()
     private val offline by lazy { OfflineTranslationClient(this) }
+    private lateinit var repository: SettingsRepository
+    private var onSettingsChanged: (() -> Unit)? = null
+    private val settingsChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == SettingsRepository.ACTION_SETTINGS_CHANGED && !closed) onSettingsChanged?.invoke()
+        }
+    }
     private var worker: Job? = null
     private var recorder: AudioRecord? = null
     private var projection: MediaProjection? = null
@@ -78,6 +88,8 @@ class VoiceTranslationService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        repository = SettingsRepository(this)
+        registerReceiver(settingsChanges, IntentFilter(SettingsRepository.ACTION_SETTINGS_CHANGED), Context.RECEIVER_NOT_EXPORTED)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "语音翻译", NotificationManager.IMPORTANCE_LOW).apply {
                 setShowBadge(false)
@@ -90,6 +102,7 @@ class VoiceTranslationService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (closed) { stopSelf(startId); return START_NOT_STICKY }
         if (worker != null) return START_NOT_STICKY
         if (intent?.action != ACTION_START) {
             stopSelf()
@@ -104,15 +117,15 @@ class VoiceTranslationService : Service() {
             }
             val models = SpeechModels(this)
             check(models.isInstalled(language)) { "请先下载${language.label}语音识别模型。" }
-            val settings = SettingsRepository(this).load()
-            val target = LanguageCatalog.tagFor(settings.targetLanguage)
-            validateTranslation(language, target, settings)
+            val settings = resolveTranslation(language, repository.load())
+            settings.issue?.let { error(it) }
 
             val consent = intent.getParcelableExtra(EXTRA_PROJECTION, Intent::class.java)
             val type = if (consent == null) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             val preparing = "正在加载${language.label}语音模型…"
             startForeground(NOTIFICATION_ID, notification(preparing), type)
+            translationSessionOwner.takeOver(this, ::stopForModeSwitch)
             if (consent != null) {
                 val media = getSystemService(MediaProjectionManager::class.java).getMediaProjection(Activity.RESULT_OK, consent)
                     ?: error("无法获取应用声音，请重新授权。")
@@ -123,7 +136,7 @@ class VoiceTranslationService : Service() {
             publishStatus(preparing)
             worker = scope.launch {
                 try {
-                    runSession(language, target, settings, models.modelDirectory(language), projection)
+                    runSession(language, settings, models.modelDirectory(language), projection)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: LinkageError) {
@@ -139,33 +152,26 @@ class VoiceTranslationService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun validateTranslation(language: SpeechLanguage, target: String, settings: AppSettings) {
-        if (target == language.code) return
-        when (settings.translationMode) {
-            TranslationMode.AI -> check(settings.apiKey.isNotBlank() && settings.model.isNotBlank()) {
-                "请先在「服务」配置 AI 翻译的 API Key 和模型。"
-            }
-            TranslationMode.FIREFOX -> check(settings.translationMode.supportsTarget(target) &&
-                (language == SpeechLanguage.EN || language == SpeechLanguage.JA)) {
-                "轻量离线支持英语、日语译为中文。此语言组合请选择 AI 翻译或混元。"
-            }
-            TranslationMode.HUNYUAN -> {
-                check(settings.translationMode.supportsTarget(target)) { "请选择混元支持的译文语言。" }
-                check(HunyuanModel.supportedDevice && HunyuanModel(this).installed) { "请先在「服务」准备混元离线模型。" }
-            }
+    private fun resolveTranslation(language: SpeechLanguage, settings: AppSettings): VoiceTranslationSettings =
+        VoiceTranslationSettings.resolve(language, settings, ai::configurationIssue) {
+            HunyuanModel.supportedDevice && HunyuanModel(this).installed
         }
-    }
 
-    private suspend fun runSession(language: SpeechLanguage, target: String, settings: AppSettings,
+    private suspend fun runSession(language: SpeechLanguage, initial: VoiceTranslationSettings,
                                    model: File, mediaProjection: MediaProjection?) = coroutineScope {
         val sound = VoiceSoundWindow()
         // Neither slow translation nor reading time should stop capture or create a growing backlog.
         val pending = Channel<VoiceLine>(4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-        val translated = Channel<VoiceLine>(2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         var recordingStartedAt: Long? = null
         var startupShownAt: Long? = null
         var visibleWindow: Long? = null
         var pageReadableUntil = 0L
+        fun resetPresentation() {
+            subtitles?.close()
+            startupShownAt = null
+            visibleWindow = null
+            pageReadableUntil = 0L
+        }
         val silence = launch {
             while (true) {
                 delay(CAPTION_CHECK_INTERVAL)
@@ -177,45 +183,48 @@ class VoiceTranslationService : Service() {
                 }
                 val expired = visibleWindow?.let { it != sound.activeAt(now) } == true
                 val startupExpired = startupShownAt?.let { now - it >= VoiceSubtitleSilenceMillis } == true
-                if (expired || startupExpired) {
-                    subtitles?.close()
-                    startupShownAt = null
-                    visibleWindow = null
-                    pageReadableUntil = 0L
+                if (expired || startupExpired) resetPresentation()
+            }
+        }
+        val translation = LiveVoiceTranslation(this, ::resetPresentation) { config ->
+            coroutineScope {
+                // Isolate each settings version's queued pages; audio only feeds raw speech.
+                val translated = Channel<VoiceLine>(2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+                val presentation = launch {
+                    for (line in translated) {
+                        for (page in voiceSubtitlePages(line.text)) {
+                            while (visibleWindow == line.window && sound.activeAt(SystemClock.elapsedRealtime()) == line.window) {
+                                val remaining = pageReadableUntil - SystemClock.elapsedRealtime()
+                                if (remaining <= 0) break
+                                delay(minOf(remaining, CAPTION_CHECK_INTERVAL))
+                            }
+                            ensureActive()
+                            if (sound.activeAt(SystemClock.elapsedRealtime()) != line.window) break
+                            subtitles?.show(page)
+                            startupShownAt = null
+                            visibleWindow = line.window
+                            pageReadableUntil = SystemClock.elapsedRealtime() + voiceSubtitleReadingMillis(page)
+                        }
+                    }
+                }
+                try {
+                    translateSpeech(language, config, pending, translated, sound)
+                } finally {
+                    translated.cancel()
+                    presentation.cancel()
                 }
             }
         }
-        val presentation = launch {
-            for (line in translated) {
-                for (page in voiceSubtitlePages(line.text)) {
-                    while (visibleWindow == line.window && sound.activeAt(SystemClock.elapsedRealtime()) == line.window) {
-                        val remaining = pageReadableUntil - SystemClock.elapsedRealtime()
-                        if (remaining <= 0) break
-                        delay(minOf(remaining, CAPTION_CHECK_INTERVAL))
-                    }
-                    if (sound.activeAt(SystemClock.elapsedRealtime()) != line.window) break
-                    subtitles?.show(page)
-                    startupShownAt = null
-                    visibleWindow = line.window
-                    pageReadableUntil = SystemClock.elapsedRealtime() + voiceSubtitleReadingMillis(page)
-                }
-            }
-        }
-        val translation = launch {
-            when {
-                target == language.code -> translateLines(pending, translated, sound) { it }
-                settings.translationMode == TranslationMode.AI -> translateLines(pending, translated, sound) {
-                    ai.translate(settings, listOf(it)).single()
-                }
-                settings.translationMode == TranslationMode.FIREFOX -> {
-                    val source = if (language == SpeechLanguage.JA) "japanese" else "english"
-                    translateLines(pending, translated, sound) {
-                        offline.translate(TranslationMode.FIREFOX, target, listOf(it), source) {}.single()
-                    }
-                }
-                else -> offline.withHunyuanTranslator(target) { translate ->
-                    translateLines(pending, translated, sound, translate)
-                }
+        translation.replace(initial)
+        onSettingsChanged = {
+            val updated = resolveTranslation(language, repository.load())
+            if (translation.settings != updated) {
+                val leavingFirefox = translation.settings?.translation?.translationMode == TranslationMode.FIREFOX &&
+                    updated.translation?.translationMode != TranslationMode.FIREFOX
+                translation.replace(updated)
+                if (leavingFirefox) offline.close()
+                lastTranslationNoticeAt = null
+                if (listening) publishStatus(listeningMessage(language, updated))
             }
         }
         try {
@@ -226,7 +235,7 @@ class VoiceTranslationService : Service() {
                     try {
                         withContext(Dispatchers.Main.immediate) {
                             recorder = audio
-                            startRecording(audio, language)
+                            startRecording(audio, language, checkNotNull(translation.settings))
                             val now = SystemClock.elapsedRealtime()
                             recordingStartedAt = now
                             startupShownAt = now
@@ -242,25 +251,22 @@ class VoiceTranslationService : Service() {
                 }
             }
         } finally {
-            pending.cancel()
-            translated.cancel()
+            onSettingsChanged = null
             translation.cancel()
-            presentation.cancel()
+            pending.cancel()
             silence.cancel()
         }
     }
 
     @SuppressLint("MissingPermission") // Verified before launching the foreground service.
-    private fun startRecording(audio: AudioRecord, language: SpeechLanguage) {
+    private fun startRecording(audio: AudioRecord, language: SpeechLanguage, config: VoiceTranslationSettings) {
         audio.startRecording()
         check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-        val message = "正在听取${language.label}…"
+        val message = listeningMessage(language, config)
         val overlay = VoiceSubtitleOverlay(this)
         overlay.show(message)
         subtitles = overlay
-        // Keep the prior screen session until the new recognizer and its overlay are ready.
-        stopService(Intent(this, TranslationService::class.java))
-        if (!TranslationService.isRunning) BubbleService.show(this)
+        BubbleService.show(this)
         listening = true
         publishStatus(message)
     }
@@ -293,6 +299,40 @@ class VoiceTranslationService : Service() {
         }
     }
 
+    private fun listeningMessage(language: SpeechLanguage, config: VoiceTranslationSettings): String =
+        config.issue?.let { "正在听取${language.label} · 仅显示原文：$it" } ?: "正在听取${language.label}…"
+
+    private suspend fun translateSpeech(language: SpeechLanguage, config: VoiceTranslationSettings,
+                                        pending: ReceiveChannel<VoiceLine>, translated: SendChannel<VoiceLine>,
+                                        sound: VoiceSoundWindow) {
+        val settings = config.translation
+        when {
+            settings == null -> translateLines(pending, translated, sound) { if (config.issue == null) it else "原文 · $it" }
+            settings.translationMode == TranslationMode.AI -> translateLines(pending, translated, sound) {
+                ai.translate(settings, listOf(it)).single()
+            }
+            settings.translationMode == TranslationMode.FIREFOX -> {
+                val source = if (language == SpeechLanguage.JA) "japanese" else "english"
+                translateLines(pending, translated, sound) {
+                    offline.translate(TranslationMode.FIREFOX, config.target, listOf(it), source) {}.single()
+                }
+            }
+            else -> {
+                try {
+                    offline.withHunyuanTranslator(config.target) { translate ->
+                        translateLines(pending, translated, sound, translate)
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (listening) publishStatus(listeningMessage(language, config.copy(issue = "混元离线引擎未能加载。")))
+                    translateLines(pending, translated, sound) { "原文 · $it" }
+                }
+            }
+        }
+    }
+
     private suspend fun translateLines(pending: ReceiveChannel<VoiceLine>, translated: SendChannel<VoiceLine>,
                                        sound: VoiceSoundWindow, translate: suspend (String) -> String) {
         for (source in pending) {
@@ -311,6 +351,7 @@ class VoiceTranslationService : Service() {
                 }
                 "原文 · ${source.text}"
             }
+            currentCoroutineContext().ensureActive()
             if (sound.activeAt(SystemClock.elapsedRealtime()) == source.window) {
                 translated.trySend(source.copy(text = text))
             }
@@ -348,8 +389,17 @@ class VoiceTranslationService : Service() {
         subtitles?.onConfigurationChanged()
     }
 
-    override fun onDestroy() {
-        val wasRunning = running
+    private var closed = false
+
+    private fun stopForModeSwitch() {
+        closeRecording()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun closeRecording() {
+        if (closed) return
+        closed = true
         listening = false
         running = false
         scope.cancel()
@@ -360,11 +410,17 @@ class VoiceTranslationService : Service() {
             runCatching { it.unregisterCallback(projectionCallback) }
             runCatching { it.stop() }
         }
-        offline.close()
-        if (wasRunning && !TranslationService.isRunning && !MainActivity.isSettingsVisible) BubbleService.show(this)
         subtitles?.close()
         subtitles = null
         publishStatus("未开启")
+    }
+
+    override fun onDestroy() {
+        val wasOwner = translationSessionOwner.release(this)
+        closeRecording()
+        offline.close()
+        if (wasOwner && !MainActivity.isSettingsVisible) BubbleService.show(this)
+        unregisterReceiver(settingsChanges)
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

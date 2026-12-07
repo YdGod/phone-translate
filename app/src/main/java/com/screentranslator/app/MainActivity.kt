@@ -12,6 +12,7 @@ import android.graphics.drawable.InsetDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputFilter
@@ -60,7 +61,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** Native settings and permission entry point. Screenshots never pass through this Activity. */
 class MainActivity : Activity() {
@@ -107,7 +107,10 @@ class MainActivity : Activity() {
     private lateinit var stop: Button
     private lateinit var modelButton: Button
     private lateinit var testButton: Button
-    private lateinit var saveButton: Button
+    private lateinit var voiceSettingsBack: Button
+    private var updatingSettingsUi = false
+    private var settingsAutoSaveReady = false
+    private val autoSave = Runnable { persistSettingsChanges() }
     private lateinit var networkProgress: ProgressBar
     private val pages = mutableListOf<ScrollView>()
     private val pageButtons = mutableListOf<Button>()
@@ -117,8 +120,8 @@ class MainActivity : Activity() {
     private var awaitingOverlay = false
     private var capturePending = false
     private var awaitingAccess = false
+    private var accessConnectionDeadline = 0L
     private var busy = false
-    private var passwordVisible = false
     private var initialLoadError = false
     private enum class ScreenCaptureMode { FULL, APP }
     private var captureAfterPermissions: ScreenCaptureMode? = null
@@ -177,7 +180,7 @@ class MainActivity : Activity() {
             minimizeToBubble()
         }
         if (initialLoadError || (settings.requiresApiCredentials && repository.credentialReadFailed)) {
-            showConnectionStatus("保存的配置暂时无法读取，请重新填写后保存。", true)
+            showConnectionStatus("保存的配置暂时无法读取，请重新填写，修改会自动保存。", true)
         }
         window.decorView.post {
             if (isFinishing || isDestroyed) return@post
@@ -315,17 +318,6 @@ class MainActivity : Activity() {
             transformationMethod = PasswordTransformationMethod.getInstance()
             isSaveEnabled = false; importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         }
-        val reveal = label("显示密钥", 12f, accent, true).apply {
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL; minHeight = dp(44); isFocusable = true
-            contentDescription = "显示或隐藏 API Key"
-            setOnClickListener {
-                passwordVisible = !passwordVisible
-                secret.transformationMethod = if (passwordVisible) null else PasswordTransformationMethod.getInstance()
-                secret.setSelection(secret.text.length)
-                text = if (passwordVisible) "隐藏密钥" else "显示密钥"
-            }
-        }
-        connection.addView(reveal, layout(top = -13, bottom = 2))
         model = input(connection, "模型", "读取列表选择，或填写模型 ID", settings.model)
         modelButton = button("读取模型列表") { loadModels() }
         testButton = button("测试连接") { testConnection() }
@@ -338,8 +330,7 @@ class MainActivity : Activity() {
         connectionStatus = label("可自动读取模型；接口不支持时，也可手动填写。", 12f, secondary)
         connection.addView(connectionStatus, layout(top = 14))
         addWorkBackgroundInput(connection, settings.workBackground)
-        saveButton = button(if (returnsToVoiceSetup) "保存并返回" else "保存设置") { saveChanges() }
-        connection.addView(label("密钥加密保存在本机。识别文字和世界观补充会发送至你配置的接口，截图不上传。",
+        connection.addView(label("修改自动保存，密钥加密保存在本机。识别文字和世界观补充会发送至你配置的接口，截图不上传。",
             12f, secondary), layout(top = 14))
         offlineCard = card(service)
         localModeTitle = label("", 17f, foreground, true)
@@ -355,10 +346,6 @@ class MainActivity : Activity() {
         offlineCard.addView(modelActions, layout(top = 10))
         offlineStatus = label("", 12f, secondary)
         offlineCard.addView(offlineStatus, layout(top = 8))
-        translationMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = refreshTranslationMode()
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-        }
         refreshTranslationMode()
 
         val more = page()
@@ -386,15 +373,22 @@ class MainActivity : Activity() {
             thumbTintList = android.content.res.ColorStateList.valueOf(accent)
             contentDescription = "画面稳定等待时间，350 到 1500 毫秒"
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) = updateDelayLabel()
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    updateDelayLabel()
+                    if (fromUser) scheduleSettingsSave(debounce = true)
+                }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) { persistSettingsChanges() }
             })
         }
         reading.addView(delay, LinearLayout.LayoutParams(-1, dp(46)))
         updateDelayLabel()
         reading.addView(label("稍长的等待可以减少滚动期间的重复请求。", 12f, secondary))
-        automatic.setOnCheckedChangeListener { _, enabled -> delay.isEnabled = enabled; delay.alpha = if (enabled) 1f else .4f }
+        automatic.setOnCheckedChangeListener { _, enabled ->
+            delay.isEnabled = enabled
+            delay.alpha = if (enabled) 1f else .4f
+            scheduleSettingsSave()
+        }
         delay.isEnabled = settings.autoTranslate; delay.alpha = if (settings.autoTranslate) 1f else .4f
         val permissions = card(more)
         sectionHeading(permissions, "权限与后台")
@@ -407,28 +401,32 @@ class MainActivity : Activity() {
         tools.addView(button("打开英文测试页") { startActivity(Intent(this, DemoActivity::class.java)) }, layout(bottom = 8))
         tools.addView(button("查看本机诊断信息") { showDiagnostics() }, layout(bottom = 8))
         tools.addView(button("使用说明与支持范围") { showUsageGuide() })
-        more.addView(button("保存并收起为悬浮球", primary = true) {
-            saveSettings {
+        more.addView(button("收起为悬浮球", primary = true) {
+            if (persistSettingsChanges()) {
                 if (Settings.canDrawOverlays(this)) {
                     flow.edit().putBoolean("bubble_enabled", true).apply(); minimizeToBubble()
                 } else requestFloatingPermissions()
             }
         }, layout(bottom = 12))
         more.addView(button("关闭悬浮球并完全退出") { exitApplication() }.apply { setTextColor(errorColor) }, layout(bottom = 12))
-        // Reading and permission pages also change settings; saving stays reachable on every page.
-        shell.addView(saveButton, layout(top = 8, bottom = 12).apply { leftMargin = dp(22); rightMargin = dp(22) })
+        voiceSettingsBack = button("返回语音翻译") { finishVoiceSettings() }
+        shell.addView(voiceSettingsBack,
+            layout(top = 8, bottom = 12).apply { leftMargin = dp(22); rightMargin = dp(22) })
         showSettingsScope(selectedPage)
+        // The widgets can clamp unsupported legacy values. Their first layout is not a user edit.
+        if (settings == loadedSettings) loadedSettings = collectSettings()
+        bindSettingsAutoSave()
     }
 
     private fun showSettingsScope(page: Int) {
         val voiceSettings = returnsToVoiceSetup
         val screenVisibility = if (voiceSettings) View.GONE else View.VISIBLE
         settingsTitle.text = if (voiceSettings) "语音翻译设置" else "随屏翻"
+        voiceSettingsBack.visibility = if (voiceSettings) View.VISIBLE else View.GONE
         sessionCard.visibility = screenVisibility
         sourceColumn.visibility = screenVisibility
         screenAutomation.visibility = screenVisibility
         pageButtons.last().visibility = screenVisibility
-        saveButton.text = if (voiceSettings) "保存并返回" else "保存设置"
         showPage(page)
         refreshSessionState()
     }
@@ -436,6 +434,7 @@ class MainActivity : Activity() {
     private fun showPage(index: Int) {
         val page = index.coerceIn(0, if (returnsToVoiceSetup) 1 else pages.lastIndex)
         if (page != selectedPage) {
+            persistSettingsChanges()
             currentFocus?.clearFocus()
             getSystemService(android.view.inputmethod.InputMethodManager::class.java)
                 .hideSoftInputFromWindow(window.decorView.windowToken, 0)
@@ -532,14 +531,18 @@ class MainActivity : Activity() {
 
     private fun selectCaptureApp(packageName: String?) {
         selectedCaptureApp = packageName
-        captureAppButton.text = CaptureAppPicker.modeLabel(this, packageName)
+        captureAppButton.text = when {
+            !TranslationService.isAppCapture -> "全屏模式"
+            packageName == null -> "应用模式 · 正在定位"
+            else -> CaptureAppPicker.modeLabel(this, packageName)
+        }
     }
 
     private fun showCaptureAppPicker() {
         if (returnsToVoiceSetup) return
         screenSettingsDialog = AlertDialog.Builder(this).setTitle("截屏模式")
             .setSingleChoiceItems(arrayOf("全屏模式", "应用模式 · 在系统对话框中选择单个应用"),
-                if (selectedCaptureApp == null) 0 else 1) { dialog, index ->
+                if (TranslationService.isAppCapture) 1 else 0) { dialog, index ->
                 dialog.dismiss()
                 if (index == 0) selectFullScreenCapture() else beginStart(ScreenCaptureMode.APP)
             }
@@ -617,65 +620,116 @@ class MainActivity : Activity() {
         return true
     }
 
+    private fun syncSettingsFromRepository() {
+        val saved = runCatching { repository.load() }.getOrNull() ?: return
+        val draft = collectSettings()
+        val baseline = loadedSettings
+        updatingSettingsUi = true
+        try {
+            // Preserve any unsaved field independently of fresh values from the floating menu or another settings page.
+            if (draft.baseUrl == baseline.baseUrl && draft.baseUrl != saved.baseUrl) endpoint.setText(saved.baseUrl)
+            if (draft.apiKey == baseline.apiKey && draft.apiKey != saved.apiKey && !repository.credentialReadFailed) secret.setText(saved.apiKey)
+            if (draft.model == baseline.model && draft.model != saved.model) model.setText(saved.model)
+            if (draft.workBackground == baseline.workBackground && draft.workBackground != saved.workBackground) workBackground.setText(saved.workBackground)
+            if (draft.ocrScript == baseline.ocrScript) sourceLanguage.setSelection(sourceScripts.indexOf(saved.ocrScript).coerceAtLeast(0))
+            if (draft.targetLanguage == baseline.targetLanguage) {
+                val choices = LanguageCatalog.labelsIncluding(saved.targetLanguage)
+                if (choices != languages) {
+                    languages = choices
+                    language.adapter = spinnerAdapter(language.context, languages)
+                }
+                language.setSelection(languages.indexOf(saved.targetLanguage).coerceAtLeast(0))
+            }
+            if (draft.translationMode == baseline.translationMode) translationMode.setSelection(saved.translationMode.ordinal)
+            if (draft.region == baseline.region) selectCaptureRegion(saved.region)
+            if (draft.autoTranslate == baseline.autoTranslate) automatic.isChecked = saved.autoTranslate
+            if (draft.stableDelayMs == baseline.stableDelayMs) delay.progress = (saved.stableDelayMs.toInt() - 350).coerceIn(0, 1150)
+            val updated = collectSettings()
+            loadedSettings = updated.copy(
+                baseUrl = if (draft.baseUrl != baseline.baseUrl) baseline.baseUrl else updated.baseUrl,
+                apiKey = if (draft.apiKey != baseline.apiKey) baseline.apiKey else updated.apiKey,
+                model = if (draft.model != baseline.model) baseline.model else updated.model,
+                workBackground = if (draft.workBackground != baseline.workBackground) baseline.workBackground else updated.workBackground,
+                ocrScript = if (draft.ocrScript != baseline.ocrScript) baseline.ocrScript else updated.ocrScript,
+                targetLanguage = if (draft.targetLanguage != baseline.targetLanguage) baseline.targetLanguage else updated.targetLanguage,
+                translationMode = if (draft.translationMode != baseline.translationMode) baseline.translationMode else updated.translationMode,
+                region = if (draft.region != baseline.region) baseline.region else updated.region,
+                autoTranslate = if (draft.autoTranslate != baseline.autoTranslate) baseline.autoTranslate else updated.autoTranslate,
+                stableDelayMs = if (draft.stableDelayMs != baseline.stableDelayMs) baseline.stableDelayMs else updated.stableDelayMs,
+                captureAppPackage = saved.captureAppPackage,
+            )
+            refreshTranslationMode()
+        } finally {
+            updatingSettingsUi = false
+        }
+    }
+
+    private fun bindSettingsAutoSave() {
+        listOf(sourceLanguage, language, translationMode, region).forEach { spinner ->
+            spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (spinner === translationMode) refreshTranslationMode()
+                    scheduleSettingsSave()
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+        }
+        listOf(endpoint, secret, model, workBackground).forEach { field ->
+            field.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    field.error = null
+                    scheduleSettingsSave(debounce = true)
+                }
+            })
+        }
+        settingsAutoSaveReady = true
+    }
+
+    private fun scheduleSettingsSave(debounce: Boolean = false) {
+        if (!settingsAutoSaveReady || updatingSettingsUi) return
+        if (!debounce) persistSettingsChanges()
+        else {
+            window.decorView.removeCallbacks(autoSave)
+            window.decorView.postDelayed(autoSave, 400L)
+        }
+    }
+
+    private fun persistSettingsChanges(): Boolean {
+        if (!settingsAutoSaveReady || updatingSettingsUi) return true
+        window.decorView.removeCallbacks(autoSave)
+        val draft = collectSettings().copy(captureAppPackage = loadedSettings.captureAppPackage).let {
+            if (returnsToVoiceSetup) it.copy(ocrScript = loadedSettings.ocrScript, autoTranslate = loadedSettings.autoTranslate,
+                stableDelayMs = loadedSettings.stableDelayMs, region = loadedSettings.region) else it
+        }
+        if (draft == loadedSettings) return true
+        return try {
+            repository.saveChanges(draft, loadedSettings)
+            loadedSettings = draft
+            true
+        } catch (_: Exception) {
+            // Keep every edited field in memory; retry on the next edit or when leaving the page.
+            showConnectionStatus("设置自动保存失败，请重试。", true)
+            toast("设置自动保存失败，请检查设备存储后重试。")
+            false
+        }
+    }
+
     private fun saveSettings(requireCredentials: Boolean = false, onSaved: () -> Unit) =
         saveSettings(requireCredentials, allowVoiceTranscriptTarget = false, onSaved = onSaved)
 
     private fun saveSettings(requireCredentials: Boolean, allowVoiceTranscriptTarget: Boolean, draft: AppSettings? = null,
                              onSaved: () -> Unit) {
-        if (busy) return
+        if (busy || !persistSettingsChanges()) return
         val settings = draft ?: collectSettings()
-        if (!validate(settings, requireCredentials, requireCredentials, allowVoiceTranscriptTarget)) return
-        scope.launch {
-            setBusy(true)
-            var saved = false
-            try {
-                withContext(Dispatchers.IO) { repository.save(settings) }
-                loadedSettings = settings
-                saved = true
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (settings.requiresApiCredentials) showConnectionStatus("设置未能保存，请重试。", true)
-                else toast("设置未能保存，请重试。")
-            } finally {
-                setBusy(false)
-            }
-            if (saved) onSaved()
-        }
+        if (validate(settings, requireCredentials, requireCredentials, allowVoiceTranscriptTarget)) onSaved()
     }
 
-    private fun saveChanges() {
-        if (!returnsToVoiceSetup) {
-            saveSettings {
-                if (selectedTranslationMode() == TranslationMode.AI) {
-                    showConnectionStatus(if (VoiceTranslationService.running) "设置已保存。下次开始语音翻译时使用。"
-                        else "设置已保存。运行中的翻译会使用新设置。")
-                }
-                toast("设置已保存")
-            }
-            return
-        }
-        val config = collectSettings().copy(
-            ocrScript = loadedSettings.ocrScript,
-            autoTranslate = loadedSettings.autoTranslate,
-            stableDelayMs = loadedSettings.stableDelayMs,
-            region = repository.captureRegion,
-            captureAppPackage = repository.captureAppPackage,
-        )
-        val source = SpeechLanguage.fromCode(intent.getStringExtra(EXTRA_VOICE_SOURCE_LANGUAGE))
-        val needsTranslation = source?.code != LanguageCatalog.tagFor(config.targetLanguage)
-        if (needsTranslation && config.translationMode == TranslationMode.FIREFOX &&
-            (source == SpeechLanguage.KO || source == SpeechLanguage.RU)) {
-            showPage(0)
-            toast("此语言组合请选择 AI 或混元。")
-            return
-        }
-        val visit = settingsVisit
-        saveSettings(requireCredentials = needsTranslation, allowVoiceTranscriptTarget = true, draft = config) { returnToVoiceSetup(visit) }
-    }
-
-    private fun returnToVoiceSetup(visit: Int) {
-        if (visit != settingsVisit || !returnsToVoiceSetup || !isSettingsVisible || !hasWindowFocus() || isFinishing || isDestroyed) return
+    private fun finishVoiceSettings() {
+        if (busy || !persistSettingsChanges()) return
+        // Returning is always possible, even while the user is still filling out an incomplete configuration.
+        // VoiceSetupActivity revalidates before automatically continuing a pending start.
         setResult(RESULT_OK)
         finish()
     }
@@ -698,7 +752,7 @@ class MainActivity : Activity() {
                         .setTitle("选择模型 · ${models.size} 个")
                         .setSingleChoiceItems(names, models.indexOfFirst { it.id == model.text.toString().trim() }) { dialog, index ->
                             model.setText(models[index].id)
-                            showConnectionStatus("已选择 ${models[index].id}，保存后生效。")
+                            if (persistSettingsChanges()) showConnectionStatus("已选择 ${models[index].id}。")
                             dialog.dismiss()
                         }
                         .setNegativeButton("取消", null)
@@ -735,15 +789,12 @@ class MainActivity : Activity() {
 
     private fun prepareHunyuan(message: String, prepare: suspend () -> Unit) {
         if (busy) return
-        val visit = settingsVisit
         scope.launch {
             setBusy(true)
             offlineStatus.setTextColor(secondary)
             offlineStatus.text = message
-            var installed = false
             try {
                 prepare()
-                installed = true
                 offlineStatus.text = "混元模型已安装，可断网使用。"
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -754,7 +805,6 @@ class MainActivity : Activity() {
                 offlineStatus.announceForAccessibility(offlineStatus.text)
                 setBusy(false)
             }
-            if (installed && returnsToVoiceSetup && collectSettings() == loadedSettings) returnToVoiceSetup(visit)
         }
     }
 
@@ -808,7 +858,6 @@ class MainActivity : Activity() {
         translationMode.isEnabled = !value
         sourceLanguage.isEnabled = !value
         language.isEnabled = !value
-        saveButton.isEnabled = !value
         endpoint.isEnabled = !value
         secret.isEnabled = !value
         model.isEnabled = !value
@@ -826,33 +875,15 @@ class MainActivity : Activity() {
 
     private fun selectFullScreenCapture() {
         if (returnsToVoiceSetup) return
-        val previous = repository.captureAppPackage
-        if (!TranslationService.isRunning || previous == null) {
-            selectCaptureApp(null)
-            return
-        }
-        val visit = settingsVisit
-        saveSettings(requireCredentials = true, allowVoiceTranscriptTarget = false,
-            draft = collectSettings().copy(captureAppPackage = previous)) {
-            if (returnsToVoiceSetup) return@saveSettings
-            if (TranslationService.isRunning) {
-                try {
-                    startService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_START))
-                    if (visit == settingsVisit && isSettingsVisible && !isFinishing && !isDestroyed) moveTaskToBack(true)
-                } catch (_: Exception) {
-                    toast("无法切换到全屏模式，请重试。")
-                }
-            } else selectCaptureApp(null)
-        }
+        if (TranslationService.isAppCapture) beginStart(ScreenCaptureMode.FULL)
+        else selectCaptureApp(null)
     }
 
-    private fun beginStart() = beginStart(if (selectedCaptureApp == null) ScreenCaptureMode.FULL else ScreenCaptureMode.APP)
+    private fun beginStart() = beginStart(ScreenCaptureMode.FULL)
 
     private fun beginStart(mode: ScreenCaptureMode) {
         if (returnsToVoiceSetup || capturePending || busy || captureAfterPermissions != null ||
-            (mode == ScreenCaptureMode.FULL && TranslationService.isRunning)) return
-        // The selected application is committed only after the service verifies the system grant.
-        if (mode == ScreenCaptureMode.APP) selectCaptureApp(repository.captureAppPackage)
+            (mode == ScreenCaptureMode.FULL && TranslationService.isRunning && !TranslationService.isAppCapture)) return
         val visit = settingsVisit
         saveSettings(requireCredentials = true) {
             if (visit != settingsVisit || returnsToVoiceSetup || !isSettingsVisible || isFinishing || isDestroyed) return@saveSettings
@@ -865,18 +896,15 @@ class MainActivity : Activity() {
         if (returnsToVoiceSetup) return
         val requestApp = request.action == ACTION_REQUEST_APP_CAPTURE
         request.action = null
-        selectCaptureRegion(repository.captureRegion)
-        selectCaptureApp(repository.captureAppPackage)
-        if (requestApp) beginStart(ScreenCaptureMode.APP) else beginStart()
+        syncSettingsFromRepository()
+        beginStart(if (requestApp) ScreenCaptureMode.APP else ScreenCaptureMode.FULL)
     }
 
     private fun openVoiceSetup() {
         if (busy) return
-        val launch = {
-            if (isSettingsVisible && !isFinishing && !isDestroyed) startActivity(VoiceSetupActivity.launchIntent(this))
+        if (isSettingsVisible && !isFinishing && !isDestroyed && persistSettingsChanges()) {
+            startActivity(VoiceSetupActivity.launchIntent(this))
         }
-        if (VoiceTranslationService.running || collectSettings() == loadedSettings) launch()
-        else saveSettings(requireCredentials = false, allowVoiceTranscriptTarget = true, onSaved = launch)
     }
 
     private fun showVoiceTranslationSettings(request: Intent) {
@@ -949,9 +977,14 @@ class MainActivity : Activity() {
     }
 
     private fun explainCapture() {
-        if (capturePending || isFinishing ||
-            (captureAfterPermissions != ScreenCaptureMode.APP && TranslationService.isRunning)) return
-        if (ScreenAccessService.instance != null) { startWindowTranslation(); return }
+        if (capturePending || isFinishing) return
+        if (ScreenAccessService.isConnected) { startWindowTranslation(); return }
+        if (ScreenAccessService.isEnabled(this)) {
+            awaitingAccess = true
+            accessConnectionDeadline = SystemClock.uptimeMillis() + ACCESS_CONNECTION_TIMEOUT
+            refreshSessionState()
+            return
+        }
         screenSettingsDialog = AlertDialog.Builder(this)
             .setTitle("开启随屏翻无障碍服务")
             .setMessage(
@@ -961,6 +994,7 @@ class MainActivity : Activity() {
             )
             .setPositiveButton("去无障碍设置") { _, _ ->
                 awaitingAccess = true
+                accessConnectionDeadline = 0L // The timer starts after returning from system settings.
                 leavingForSystemUi = true
                 try {
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -978,21 +1012,20 @@ class MainActivity : Activity() {
 
     private fun startWindowTranslation() {
         awaitingAccess = false
-        val mode = captureAfterPermissions ?: ScreenCaptureMode.FULL
+        val mode = captureAfterPermissions ?: return
         captureAfterPermissions = null
-        if (returnsToVoiceSetup || ScreenAccessService.instance == null || capturePending || isFinishing) return
+        if (returnsToVoiceSetup || !ScreenAccessService.isConnected || capturePending || isFinishing) return
         if (mode == ScreenCaptureMode.APP) {
             requestSystemAppCapture()
             return
         }
-        if (TranslationService.isRunning) return
+        if (TranslationService.isRunning && !TranslationService.isAppCapture) return
         capturePending = true
         try {
             startForegroundService(Intent(this, TranslationService::class.java).setAction(TranslationService.ACTION_START))
-            toast("全屏模式已开启。打开要阅读的应用后即可翻译。")
             moveTaskToBack(true)
         } catch (_: Exception) {
-            toast("启动失败，请确认随屏翻无障碍服务已开启后重试。")
+            toast("未能启动全屏翻译，请稍后重试。")
         } finally {
             capturePending = false
         }
@@ -1045,11 +1078,23 @@ class MainActivity : Activity() {
 
     private fun refreshSessionState() {
         if (!::sessionStatus.isInitialized) return
-        if (awaitingAccess && isSettingsVisible && ScreenAccessService.instance != null) {
-            startWindowTranslation()
-            return
+        val accessConnected = ScreenAccessService.isConnected
+        val accessEnabled = accessConnected || ScreenAccessService.isEnabled(this)
+        if (awaitingAccess && isSettingsVisible && !leavingForSystemUi) {
+            if (accessConnected && captureAfterPermissions != null) {
+                startWindowTranslation()
+                return
+            }
+            val now = SystemClock.uptimeMillis()
+            if (accessConnectionDeadline == 0L) accessConnectionDeadline = now + ACCESS_CONNECTION_TIMEOUT
+            if (!accessEnabled || now >= accessConnectionDeadline) {
+                awaitingAccess = false
+                captureAfterPermissions = null
+                if (accessEnabled) toast("无障碍权限已开启，但服务暂未连接。请稍后重试；无需重新授权。")
+            }
         }
         val running = TranslationService.isRunning
+        selectCaptureApp(repository.captureAppPackage.takeIf { TranslationService.isAppCapture })
         val voiceRunning = VoiceTranslationService.running
         val bubbleReady = flow.getBoolean("bubble_enabled", false) && Settings.canDrawOverlays(this)
         val selectedMode = selectedTranslationMode()
@@ -1062,43 +1107,51 @@ class MainActivity : Activity() {
             selectedMode == TranslationMode.HUNYUAN && !hunyuanModel.installed -> "请在「服务」页下载或导入混元模型。"
             else -> null
         }
+        val starting = capturePending || awaitingAccess
+        val canStart = !starting && captureAfterPermissions == null && !busy
         sessionBadge.text = when {
+            starting -> "正在开启"
             running || voiceRunning -> "已开启"
-            capturePending -> "正在开启"
             !Settings.canDrawOverlays(this) -> "待授权"
             configurationHint != null -> "待配置"
             else -> "未开启"
         }
         sessionStatus.text = when {
+            awaitingAccess -> "正在等待 Android 连接已授权的无障碍服务…"
+            capturePending -> "正在启动屏幕翻译…"
             voiceRunning -> VoiceTranslationService.statusText.ifBlank { "正在听取声音并显示翻译字幕。" }
             running -> TranslationService.statusText
-            capturePending -> "正在启动屏幕翻译…"
             !Settings.canDrawOverlays(this) -> "请先开启悬浮窗权限。"
             configurationHint != null -> configurationHint
-            ScreenAccessService.instance == null -> "开始时将引导开启随屏翻无障碍服务。"
+            !accessEnabled -> "开始时将引导开启随屏翻无障碍服务。"
             bubbleReady -> "悬浮球已就绪，离开后显示在右侧。"
-            else -> "点击开始屏幕翻译以开启。"
+            else -> "选择全屏翻译或应用翻译以开启。"
         }
-        sessionTitle.text = if (voiceRunning) "语音翻译" else "屏幕翻译"
+        sessionTitle.text = when {
+            voiceRunning -> "语音翻译"
+            TranslationService.isAppCapture -> "应用翻译"
+            running -> "全屏翻译"
+            else -> "屏幕翻译"
+        }
         sessionStatus.setTextColor(secondary)
-        start.isEnabled = !running && !capturePending && !busy
-        start.visibility = if (running) View.GONE else View.VISIBLE
-        start.text = when {
-            capturePending -> "正在开启…"
-            voiceRunning -> "返回屏幕翻译"
-            else -> "开始屏幕翻译"
-        }
-        appTranslation.isEnabled = !busy && !capturePending && captureAfterPermissions == null
+        start.isEnabled = canStart
+        start.visibility = if (running && !TranslationService.isAppCapture) View.GONE else View.VISIBLE
+        start.text = if (starting) "正在开启…" else "全屏翻译"
+        appTranslation.isEnabled = canStart
         appTranslation.visibility = if (returnsToVoiceSetup) View.GONE else View.VISIBLE
         if (::voice.isInitialized) {
-            voice.isEnabled = !busy && !capturePending
+            voice.isEnabled = canStart
             voice.visibility = if (voiceRunning || returnsToVoiceSetup) View.GONE else View.VISIBLE
         }
         stop.isEnabled = running || voiceRunning
         stop.visibility = if (running || voiceRunning) View.VISIBLE else View.GONE
         val overlay = if (Settings.canDrawOverlays(this)) "悬浮窗已授权" else "悬浮窗待授权"
         val notification = if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) "通知已授权" else "通知未开启"
-        val access = if (ScreenAccessService.instance != null) "无障碍已开启" else "翻译需开启无障碍"
+        val access = when {
+            accessConnected -> "无障碍已开启"
+            accessEnabled -> "无障碍已授权 · 正在连接"
+            else -> "翻译需开启无障碍"
+        }
         permissionsStatus.text = "$overlay  ·  $notification\n$access"
     }
 
@@ -1108,37 +1161,7 @@ class MainActivity : Activity() {
         leavingForSystemUi = false
         if (!VoiceTranslationService.running) BubbleService.hide(this)
         blackPanel.isChecked = repository.blackPanelEmbedding
-        // Sync floating-menu capture changes independently of drafts in unrelated settings.
-        val draft = collectSettings()
-        val pristine = draft == loadedSettings
-        val savedRegion = repository.captureRegion
-        if (draft.region == loadedSettings.region && draft.region != savedRegion) {
-            selectCaptureRegion(savedRegion)
-            loadedSettings = loadedSettings.copy(region = savedRegion)
-        }
-        val savedApp = repository.captureAppPackage
-        if (draft.captureAppPackage == loadedSettings.captureAppPackage && draft.captureAppPackage != savedApp) {
-            selectCaptureApp(savedApp)
-            loadedSettings = loadedSettings.copy(captureAppPackage = savedApp)
-        }
-        if (pristine) {
-            runCatching { repository.load() }.getOrNull()?.let { saved ->
-                if (saved != loadedSettings) {
-                    endpoint.setText(saved.baseUrl)
-                    secret.setText(saved.apiKey)
-                    model.setText(saved.model)
-                    workBackground.setText(saved.workBackground)
-                    sourceLanguage.setSelection(sourceScripts.indexOf(saved.ocrScript).coerceAtLeast(0))
-                    language.setSelection(languages.indexOf(saved.targetLanguage).coerceAtLeast(0))
-                    translationMode.setSelection(saved.translationMode.ordinal)
-                    selectCaptureRegion(saved.region)
-                    selectCaptureApp(saved.captureAppPackage)
-                    automatic.isChecked = saved.autoTranslate
-                    delay.progress = (saved.stableDelayMs.toInt() - 350).coerceIn(0, 1150)
-                    loadedSettings = saved
-                }
-            }
-        }
+        syncSettingsFromRepository()
         refreshSessionState()
         sessionStatus.removeCallbacks(sessionRefresh)
         sessionStatus.postDelayed(sessionRefresh, 1200)
@@ -1153,6 +1176,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        persistSettingsChanges()
         settingsVisit++
         isSettingsVisible = false
         sessionStatus.removeCallbacks(sessionRefresh)
@@ -1229,6 +1253,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         if (::sessionStatus.isInitialized) sessionStatus.removeCallbacks(sessionRefresh)
+        window.decorView.removeCallbacks(autoSave)
         scope.cancel()
         super.onDestroy()
     }
@@ -1374,6 +1399,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val IMPORT_HUNYUAN = 212
+        private const val ACCESS_CONNECTION_TIMEOUT = 6_000L
         private const val REQUEST_APP_CAPTURE = 213
         private const val STATE_AWAITING_APP_CAPTURE = "awaiting_screen_app_capture"
         private const val STATE_APP_CAPTURE_PICKER_PACKAGE = "screen_app_capture_picker_package"

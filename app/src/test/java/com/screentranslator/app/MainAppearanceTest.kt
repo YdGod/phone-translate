@@ -13,6 +13,7 @@ import android.widget.EditText
 import android.widget.Button
 import android.widget.Spinner
 import android.widget.Switch
+import android.widget.TextView
 import com.screentranslator.app.core.NormalizedCaptureRegion
 import com.screentranslator.app.data.AppSettings
 import com.screentranslator.app.data.SettingsRepository
@@ -42,22 +43,20 @@ class MainAppearanceTest {
         app.getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
-    @Test fun navigatingPagesKeepsUnsavedConnectionAndReadingSettingsWithoutStartingServices() {
+    @Test fun navigatingPagesKeepsAutomaticallySavedConnectionAndReadingSettingsWithoutStartingServices() {
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             val activity = controller.setup().get()
             field<EditText>(activity, "endpoint").setText("https://example.com/v1")
-            field<EditText>(activity, "secret").setText("test-only-unsaved-key")
-            field<EditText>(activity, "model").setText("unsaved-model")
+            field<EditText>(activity, "model").setText("auto-saved-model")
             field<Spinner>(activity, "language").setSelection(3)
             field<Spinner>(activity, "sourceLanguage").setSelection(4)
             field<Switch>(activity, "automatic").isChecked = false
             val before = collect(activity)
-            val stored = activity.getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE).all.toMap()
             for (page in listOf(1, 2, 0)) {
                 showPage(activity, page)
                 assertEquals(before, collect(activity))
                 assertNotNull(field<EditText>(activity, "secret").transformationMethod)
-                assertEquals(stored, activity.getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE).all)
+                assertEquals(before, SettingsRepository(activity).load())
             }
             assertTrue(shadowOf(activity).allStartedServices.isEmpty())
         }
@@ -86,17 +85,17 @@ class MainAppearanceTest {
         }
     }
 
-    @Test fun navigationExposesConnectionAndKeepsSaveAvailable() {
+    @Test fun navigationExposesConnectionWithoutManualSave() {
         RuntimeEnvironment.getApplication().getSharedPreferences("screen_translation_settings", Context.MODE_PRIVATE)
             .edit().putString("translation_mode", "AI").commit()
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             val activity = controller.setup().get()
             showPage(activity, 1)
-            assertTrue(visibleThroughParents(field<View>(activity, "saveButton")))
+            assertFalse(buttons(activity).any { it.text.toString() == "保存设置" })
             assertTrue(visibleThroughParents(field<View>(activity, "endpoint")))
             assertFalse(visibleThroughParents(field<View>(activity, "language")))
             showPage(activity, 0)
-            assertTrue(visibleThroughParents(field<View>(activity, "saveButton")))
+            assertFalse(buttons(activity).any { it.text.toString() == "保存设置" })
             assertTrue(visibleThroughParents(field<View>(activity, "language")))
             assertFalse(visibleThroughParents(field<View>(activity, "endpoint")))
         }
@@ -113,7 +112,7 @@ class MainAppearanceTest {
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             val activity = controller.setup().get()
             buttons(activity).single { it.contentDescription == "更多页面" }.performClick()
-            val picker = buttons(activity).single { it.text.toString() == "应用模式 · $packageName" }
+            val picker = buttons(activity).single { it.text.toString() == "全屏模式" }
             picker.performClick()
             shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(0)
             assertEquals("全屏模式", picker.text.toString())
@@ -139,13 +138,55 @@ class MainAppearanceTest {
         }
     }
 
+    @Test fun enabledAccessibilityWaitsForTheServiceWithoutAskingAgain() {
+        val app = RuntimeEnvironment.getApplication()
+        val component = android.content.ComponentName(app, ScreenAccessService::class.java)
+        Settings.Secure.putString(app.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            "com.example/.OtherService:${component.flattenToShortString()}")
+        ShadowSettings.setCanDrawOverlays(true)
+        app.getSharedPreferences("app_flow", Context.MODE_PRIVATE).edit().putBoolean("notification_requested", true).commit()
+        try {
+            Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+                val activity = controller.setup().get()
+                buttons(activity).single { it.text.toString() == "全屏翻译" }.performClick()
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(field<TextView>(activity, "sessionStatus").text.contains("已授权"))
+                assertNull(ShadowAlertDialog.getLatestAlertDialog())
+                assertNull(shadowOf(activity).nextStartedActivity)
+                assertTrue(shadowOf(activity).allStartedServices.isEmpty())
+                val service = Robolectric.buildService(ScreenAccessService::class.java).create()
+                try {
+                    ScreenAccessService::class.java.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(service.get())
+                    shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1250))
+                    assertEquals(TranslationService.ACTION_START, shadowOf(activity).allStartedServices.single().action)
+                } finally {
+                    service.destroy()
+                }
+            }
+        } finally {
+            Settings.Secure.putString(app.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, null)
+            ShadowSettings.setCanDrawOverlays(false)
+        }
+    }
+
+    @Test fun firstFullScreenTapIgnoresThePreviousAppTarget() = withCapturePermissions {
+        SettingsRepository(RuntimeEnvironment.getApplication()).captureAppPackage = "example.previous"
+        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+            val activity = controller.setup().get()
+            buttons(activity).single { it.text.toString() == "全屏翻译" }.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertNull(shadowOf(activity).nextStartedActivityForResult)
+            assertEquals(TranslationService.ACTION_START, shadowOf(activity).allStartedServices.single().action)
+        }
+    }
+
     @Test @Suppress("DEPRECATION") fun restartingAppModeUsesTheSystemGrantEvenIfTheSetupActivityLostFocus() = withCapturePermissions {
         val app = RuntimeEnvironment.getApplication()
         val repository = SettingsRepository(app)
         repository.captureAppPackage = "example.previous"
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             val activity = controller.setup().get()
-            buttons(activity).single { it.text.toString() == "开始屏幕翻译" }.performClick()
+            buttons(activity).single { it.text.toString() == "应用翻译" }.performClick()
             val picker = awaitCapturePicker(activity)
             val pickerPackage = picker.intent.resolveActivity(activity.packageManager)?.packageName ?: picker.intent.component?.packageName
             controller.pause().stop()
@@ -212,8 +253,8 @@ class MainAppearanceTest {
                 assertFalse(control, visibleThroughParents(field(activity, control)))
             }
             language.setSelection(1)
-            val save = buttons(activity).single { it.text.toString() == "保存并返回" }
-            assertTrue(save.performClick())
+            val back = buttons(activity).single { it.text.toString() == "返回语音翻译" }
+            assertTrue(back.performClick())
             awaitCondition("Voice settings should finish with a result") { activity.takeIf { it.isFinishing } }
             assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
             assertEquals(screenSettings.copy(targetLanguage = "繁體中文"), repository.load())

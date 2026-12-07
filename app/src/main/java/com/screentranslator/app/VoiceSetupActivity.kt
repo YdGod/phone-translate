@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
@@ -90,6 +91,11 @@ class VoiceSetupActivity : Activity() {
     }
     private val voiceStatus = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == SettingsRepository.ACTION_SETTINGS_CHANGED) {
+                settings = runCatching { repository.load() }.getOrNull()
+                if (resumed) refresh()
+                return
+            }
             when {
                 step == StartStep.SERVICE && VoiceTranslationService.listening -> leaveForCaption()
                 step == StartStep.SERVICE && !VoiceTranslationService.running ->
@@ -112,7 +118,9 @@ class VoiceSetupActivity : Activity() {
         window.setDecorFitsSystemWindows(false)
         buildUi()
         // The system picker may open the chosen app before it delivers its authorization result.
-        registerReceiver(voiceStatus, IntentFilter(VoiceTranslationService.ACTION_STATUS_CHANGED), Context.RECEIVER_NOT_EXPORTED)
+        registerReceiver(voiceStatus, IntentFilter(VoiceTranslationService.ACTION_STATUS_CHANGED).apply {
+            addAction(SettingsRepository.ACTION_SETTINGS_CHANGED)
+        }, Context.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onResume() {
@@ -311,7 +319,7 @@ class VoiceSetupActivity : Activity() {
 
     private fun refresh() {
         val running = VoiceTranslationService.running
-        val editable = speechSupported && isSetupEditable() && downloadJob == null
+        val editable = !running && speechSupported && isSetupEditable() && downloadJob == null
         languageButtons.forEach { (option, view) -> updateChoice(view, option == language, editable) }
         sourceButtons.forEach { (option, view) -> updateChoice(view, option == soundSource, editable) }
         sourceHint.text = if (soundSource == SoundSource.PLAYBACK) "通过系统共享授权听取允许录制的应用播放声音。"
@@ -328,7 +336,7 @@ class VoiceSetupActivity : Activity() {
         targetStatus.setTextColor(if (issue == null) appearance.secondary else appearance.danger)
         settingsAction.isEnabled = isSetupEditable() && downloadJob == null
         sessionStatus.text = when {
-            running -> VoiceTranslationService.statusText.ifBlank { "正在听取声音" } + "\n更改将在下一次语音翻译时生效。"
+            running -> VoiceTranslationService.statusText.ifBlank { "正在听取声音" } + "\n译文设置自动生效；听取语言和声音来源需结束本次翻译后更改。"
             step == StartStep.SERVICE -> "正在启动语音翻译…"
             else -> startError.orEmpty()
         }
@@ -372,7 +380,7 @@ class VoiceSetupActivity : Activity() {
             else -> "下载语音模型"
         }
         modelAction.visibility = if (!speechSupported || (installed && !downloading)) View.GONE else View.VISIBLE
-        modelAction.isEnabled = isSetupEditable()
+        modelAction.isEnabled = !VoiceTranslationService.running && isSetupEditable()
     }
 
     private fun settingsIssue(): SettingsIssue? {
@@ -480,7 +488,9 @@ class VoiceSetupActivity : Activity() {
         runCatching {
             val projection = getSystemService(MediaProjectionManager::class.java)
             Toast.makeText(this, "系统共享授权用来听取播放声音。", Toast.LENGTH_SHORT).show()
-            startActivityForResult(projection.createScreenCaptureIntent(), REQUEST_PROJECTION)
+            // Audio-only playback capture does not need an app selection or a VirtualDisplay.
+            val display = MediaProjectionConfig.createConfigForDefaultDisplay()
+            startActivityForResult(projection.createScreenCaptureIntent(display), REQUEST_PROJECTION)
         }.onFailure { showStartError("未能打开系统播放声音授权，请重试。") }
     }
 
@@ -490,8 +500,8 @@ class VoiceSetupActivity : Activity() {
         if (isFinishing || isDestroyed) return
         when (requestCode) {
             REQUEST_SETTINGS -> if (step == StartStep.EDIT_SETTINGS || step == StartStep.EDIT_SETTINGS_TO_START) {
-                val shouldContinue = step == StartStep.EDIT_SETTINGS_TO_START && resultCode == RESULT_OK
                 settings = runCatching { repository.load() }.getOrNull()
+                val shouldContinue = step == StartStep.EDIT_SETTINGS_TO_START && resultCode == RESULT_OK && settingsIssue() == null
                 step = if (shouldContinue) StartStep.START_WHEN_VISIBLE else StartStep.NONE
                 refresh()
                 continueWhenVisible()

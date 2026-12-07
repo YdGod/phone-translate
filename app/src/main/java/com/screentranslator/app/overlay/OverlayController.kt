@@ -29,7 +29,6 @@ import com.screentranslator.app.core.RenderingStatus
 import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.data.captureRegionLabel
 import com.screentranslator.app.ui.AppAppearance
-import com.screentranslator.app.ui.CaptureAppPicker
 import com.screentranslator.app.ui.StyleSurfaces
 import kotlin.math.abs
 
@@ -42,7 +41,9 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         fun stop()
         fun onPanelChanged(open: Boolean)
         fun onRegionSelected(region: NormalizedCaptureRegion?) = Unit
-        fun onCaptureAppSelected(packageName: String?) = Unit
+        fun switchToFullCapture() = Unit
+        fun captureModeLabel() = "全屏模式"
+        fun isAppMode() = false
         fun onOutsideTouch() = Unit
         fun onRenderingSummary(summary: RenderingSummary) = Unit
     }
@@ -58,6 +59,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     )
     private val wm = context.getSystemService(WindowManager::class.java)
     private val settings = SettingsRepository(context)
+    private var blackPanelEmbedding = settings.blackPanelEmbedding
     private val density = context.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
     private val appearance = AppAppearance
@@ -74,6 +76,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     private var sourceRegion: NormalizedCaptureRegion? = null
     private var attached = false
     private var liveStatus: TextView? = null
+    private var embeddingButton: Button? = null
     private var transcript: Transcript? = null
     private var displayCaptureAlphas: Pair<Float, Float>? = null
     val renderingSummary: RenderingSummary get() = layer.lastRenderingSummary
@@ -161,6 +164,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         bubble.label = when {
             status.startsWith("正在") -> "…"
             status.contains("失败") || status.contains("未识别") || status.contains("无法") -> "!"
+            status.startsWith("翻译已暂停") -> "Ⅱ"
             original -> "原"
             renderingSummary.unshown > 0 -> "!"
             !auto -> "Ⅱ"
@@ -170,7 +174,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     }
 
     private fun panelStatus(summary: RenderingSummary) =
-        "$status${summary.statusSuffix}\n截屏模式 · ${CaptureAppPicker.modeLabel(context, settings.captureAppPackage)}" +
+        "$status${summary.statusSuffix}\n截屏模式 · ${callbacks.captureModeLabel()}" +
             "\n翻译范围 · ${captureRegionLabel(settings.captureRegion)}"
 
     fun show(items: List<ScreenText>, width: Int, height: Int, region: NormalizedCaptureRegion? = null) {
@@ -179,13 +183,22 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         updateTranscript()
     }
 
+    internal fun refreshSettings() {
+        liveStatus?.text = panelStatus(renderingSummary)
+        val blackPanel = settings.blackPanelEmbedding
+        if (blackPanelEmbedding == blackPanel) return
+        blackPanelEmbedding = blackPanel
+        embeddingButton?.text = embeddingButtonText()
+        if (!original) renderTranslation()
+    }
+
     internal fun updateBlackPanelPositions(items: List<ScreenText>, width: Int, height: Int, region: NormalizedCaptureRegion) {
-        if (!settings.blackPanelEmbedding || region != sourceRegion || width != sourceW || height != sourceH) return
+        if (!blackPanelEmbedding || region != sourceRegion || width != sourceW || height != sourceH) return
         val relocated = relocateBlackPanelBlocks(blocks, items) ?: return
         show(relocated, width, height, region)
     }
 
-    private fun renderTranslation() = layer.show(blocks, sourceW, sourceH, settings.blackPanelEmbedding, sourceRegion)
+    private fun renderTranslation() = layer.show(blocks, sourceW, sourceH, blackPanelEmbedding, sourceRegion)
 
     internal fun setCaptureOcclusion(rectangles: List<Rect>) = layer.setCaptureOcclusion(rectangles)
 
@@ -212,6 +225,8 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         refreshBubbleLabel()
     }
 
+    private fun embeddingButtonText() = if (blackPanelEmbedding) "切换为原位嵌入" else "切换为黑框嵌入"
+
     private fun showMenu() {
         transcript = null
         val content = container()
@@ -219,9 +234,9 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         addLiveStatus(content)
         addButton(content, "翻译一次", primary = true) { showTranslation(); closePanel(); callbacks.translateOnce() }
         addButton(content, "应用模式 · 选择应用") { closePanel(); callbacks.openAppCapturePicker() }
-        if (settings.captureAppPackage != null) addButton(content, "切换全屏模式") {
-            callbacks.onCaptureAppSelected(null)
+        if (callbacks.isAppMode()) addButton(content, "切换全屏模式") {
             closePanel()
+            callbacks.switchToFullCapture()
         }
         addButton(content, "框选翻译区域") { showRegionSelector() }
         if (settings.captureRegion != "full") addButton(content, "恢复整幅画面") {
@@ -235,11 +250,10 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
             refreshBubbleLabel()
             closePanel()
         }
-        val blackPanel = settings.blackPanelEmbedding
-        addButton(content, if (blackPanel) "切换为原位嵌入" else "切换为黑框嵌入") {
-            settings.blackPanelEmbedding = !blackPanel
+        embeddingButton = addButton(content, embeddingButtonText()) {
+            settings.blackPanelEmbedding = !settings.blackPanelEmbedding
             closePanel()
-            if (!original) renderTranslation()
+            refreshSettings()
         }
         addButton(content, "查看完整译文") { showTranscript() }
         divider(content)
@@ -256,6 +270,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
     }
 
     private fun showTranscript() {
+        embeddingButton = null
         val content = container()
         val count = addHeader(content, "完整译文", "")
         addLiveStatus(content)
@@ -345,8 +360,8 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         StyleSurfaces.surface(context, color, radius)
 
     private fun addButton(parent: LinearLayout, text: String, primary: Boolean = false,
-                          quiet: Boolean = false, destructive: Boolean = false, action: () -> Unit) {
-        parent.addView(Button(context).apply {
+                          quiet: Boolean = false, destructive: Boolean = false, action: () -> Unit): Button {
+        val button = Button(context).apply {
             this.text = text; isAllCaps = false; textSize = 14f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(when { destructive -> appearance.danger; primary -> appearance.onAccent; else -> appearance.foreground })
@@ -362,7 +377,9 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
             stateListAnimator = null
             elevation = 0f
             setOnClickListener { action() }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(if (quiet) 2 else 7) })
+        }
+        parent.addView(button, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(if (quiet) 2 else 7) })
+        return button
     }
 
     private fun showPanel(view: View) {
@@ -397,6 +414,7 @@ class OverlayController(serviceContext: Context, private val callbacks: Callback
         val existing = panel ?: return
         panel = null
         liveStatus = null
+        embeddingButton = null
         transcript = null
         runCatching { wm.removeView(existing) }
         if (notify) callbacks.onPanelChanged(false)

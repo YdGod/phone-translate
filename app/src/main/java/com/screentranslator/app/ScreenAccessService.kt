@@ -1,7 +1,10 @@
 package com.screentranslator.app
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 
 /** User-enabled visual translation support. Does not read accessibility text or perform input actions. */
@@ -54,5 +57,12 @@ class ScreenAccessService : AccessibilityService() {
         @Volatile var instance: ScreenAccessService? = null
             private set
         val isConnected: Boolean get() = instance != null
+
+        /** The system's saved grant is independent of the process's asynchronous service binding. */
+        internal fun isEnabled(context: Context): Boolean {
+            val component = ComponentName(context, ScreenAccessService::class.java)
+            return Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                ?.split(':')?.any { ComponentName.unflattenFromString(it) == component } == true
+        }
     }
 }

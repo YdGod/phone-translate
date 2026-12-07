@@ -37,7 +37,6 @@ import android.widget.Toast
 import com.screentranslator.app.core.NormalizedCaptureRegion
 import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.data.captureRegionLabel
-import com.screentranslator.app.ui.CaptureAppPicker
 import com.screentranslator.app.overlay.RegionSelectionOverlay
 import com.screentranslator.app.ui.AppAppearance
 import com.screentranslator.app.ui.StyleSurfaces
@@ -236,8 +235,7 @@ class BubbleService : Service() {
             content.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
             val status = TextView(context).apply {
                 text = if (voiceRunning) voiceStatusLabel()
-                    else "尚未开始翻译\n截屏模式 · ${CaptureAppPicker.modeLabel(context, settings.captureAppPackage)}" +
-                        "\n翻译范围 · ${captureRegionLabel(region)}"
+                    else "尚未开始翻译\n翻译范围 · ${captureRegionLabel(region)}"
                 textSize = 13f
                 setTextColor(theme.secondary)
                 setLineSpacing(dp(3).toFloat(), 1f)
@@ -247,21 +245,17 @@ class BubbleService : Service() {
             voiceMenuStatus = status.takeIf { voiceRunning }
             content.addView(status, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
             if (voiceRunning) {
-                addButton(content, "返回屏幕翻译", primary = true) { openMain(requestCapture = true) }
+                addButton(content, "切换全屏翻译", primary = true) { openMain(requestCapture = true) }
+                addButton(content, "切换应用翻译") { openMain(requestCapture = true, appCapture = true) }
                 addButton(content, "语音设置") { openVoiceSetup(startImmediately = false) }
                 addButton(content, "结束语音翻译", destructive = true) {
                     closeMenu()
                     stopService(Intent(this, VoiceTranslationService::class.java))
                 }
             } else {
-                addButton(content, "开启翻译", primary = true) { openMain(requestCapture = true) }
+                addButton(content, "全屏翻译", primary = true) { openMain(requestCapture = true) }
+                addButton(content, "应用翻译 · 选择应用") { openMain(requestCapture = true, appCapture = true) }
                 addButton(content, "语音翻译") { openVoiceSetup(startImmediately = true) }
-                addButton(content, "应用模式 · 选择应用并开启") { openMain(requestCapture = true, appCapture = true) }
-                if (settings.captureAppPackage != null) addButton(content, "切换全屏模式") {
-                    settings.captureAppPackage = null
-                    closeMenu()
-                    showMenu()
-                }
                 addButton(content, "框选翻译区域") { showRegionSelector() }
                 if (region != "full") addButton(content, "恢复整幅画面") {
                     settings.captureRegion = "full"

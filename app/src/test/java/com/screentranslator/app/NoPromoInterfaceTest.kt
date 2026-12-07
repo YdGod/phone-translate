@@ -77,20 +77,18 @@ class NoPromoInterfaceTest {
             val sourceLanguage = field<Spinner>(activity, "sourceLanguage")
             val language = field<Spinner>(activity, "language")
             val translationMode = field<Spinner>(activity, "translationMode")
-            val save = field<Button>(activity, "saveButton")
             assertFullyVisibleInFirstViewport("home", start)
             assertFullyVisibleInFirstViewport("home app translation", appTranslation)
             assertFullyVisibleInFirstViewport("home voice translation", voice)
             assertFullyVisibleInFirstViewport("home", sourceLanguage)
             assertFullyVisibleInFirstViewport("home", language)
             assertFullyVisibleInFirstViewport("home", translationMode)
-            assertFullyVisibleInFirstViewport("home", save)
             assertTrue(start.isEnabled && start.hasOnClickListeners())
             assertTrue(language.adapter.count >= 5)
         }
     }
 
-    @Test fun functionalControlsAndCommonSaveRemainAvailableAfterNavigatingPages() {
+    @Test fun functionalControlsRemainAvailableAndSaveButtonIsAbsentAfterNavigatingPages() {
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             val activity = controller.setup().get()
             assertNotNull(field<Button>(activity, "stop")) // May be GONE while a session is inactive.
@@ -102,7 +100,11 @@ class NoPromoInterfaceTest {
                 MainActivity::class.java.getDeclaredMethod("showPage", Int::class.javaPrimitiveType)
                     .apply { isAccessible = true }.invoke(activity, page)
                 layoutPhone(activity)
-                assertFullyVisibleInFirstViewport("page=$page", field<Button>(activity, "saveButton"))
+                val navigation = descendants(activity.window.decorView).filterIsInstance<Button>()
+                    .filter { it.contentDescription in listOf("翻译页面", "服务页面", "更多页面") }.toList()
+                assertEquals(3, navigation.size)
+                navigation.forEach { assertFullyVisibleInFirstViewport("page=$page", it) }
+                assertFalse(descendants(activity.window.decorView).filterIsInstance<Button>().any { it.text == "保存设置" })
             }
         }
     }

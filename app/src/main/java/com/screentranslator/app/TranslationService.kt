@@ -6,7 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -33,11 +36,14 @@ import com.screentranslator.app.core.TranslationMemory
 import com.screentranslator.app.core.offsetFromCrop
 import com.screentranslator.app.data.AppSettings
 import com.screentranslator.app.data.DeepSeekClient
+import com.screentranslator.app.data.HunyuanModel
 import com.screentranslator.app.data.SettingsRepository
 import com.screentranslator.app.data.LanguageCatalog
 import com.screentranslator.app.data.OfflineTranslationClient
 import com.screentranslator.app.data.TranslationMode
 import com.screentranslator.app.data.captureRegionLabel
+import com.screentranslator.app.data.ScreenSettingsChange
+import com.screentranslator.app.data.translationConfigurationIssue
 import com.screentranslator.app.overlay.OverlayController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -75,7 +81,12 @@ class TranslationService : Service(), OverlayController.Callbacks {
     private var lastRegionFrame = 0
     private var manualTranslationRunning = false
     private var config = AppSettings()
-    private var lastSettingsRead = 0L
+    private var translationIssue: String? = null
+    private val settingsChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == SettingsRepository.ACTION_SETTINGS_CHANGED && isRunning && !destroyed) reloadSettings()
+        }
+    }
     private var panelOpen = false
     private var targetVisible = true
     private var manualRequested = false
@@ -91,7 +102,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
     override fun onCreate() {
         super.onCreate()
         repository = SettingsRepository(this)
-        config = repository.load()
+        registerReceiver(settingsChanges, IntentFilter(SettingsRepository.ACTION_SETTINGS_CHANGED), Context.RECEIVER_NOT_EXPORTED)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "屏幕翻译", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "屏幕翻译运行状态和停止入口"
@@ -105,7 +116,8 @@ class TranslationService : Service(), OverlayController.Callbacks {
             ACTION_STOP -> stopSelf()
             ACTION_EXIT -> { restoreStandby = false; stopSelf() }
             ACTION_START, ACTION_START_APP -> {
-                if (intent.action == ACTION_START && capture != null && appProjection == null) return START_NOT_STICKY
+                if (destroyed) { stopSelf(startId); return START_NOT_STICKY }
+                if (intent.action == ACTION_START && capture != null && !isAppCapture) return START_NOT_STICKY
                 try {
                     val projectionData = if (intent.action == ACTION_START_APP) {
                         intent.getParcelableExtra(EXTRA_APP_CAPTURE_RESULT, Intent::class.java)
@@ -120,15 +132,17 @@ class TranslationService : Service(), OverlayController.Callbacks {
     }
 
     private fun startCapture(projectionData: Intent?, pickerPackage: String? = null) {
-        val access = ScreenAccessService.instance ?: error("请在系统无障碍设置中开启随屏翻服务")
+        val access = ScreenAccessService.instance ?: error(if (ScreenAccessService.isEnabled(this)) {
+            "无障碍权限已开启，正在等待 Android 连接服务，请稍后重试。"
+        } else "请在系统无障碍设置中开启随屏翻服务")
         val settings = repository.load()
-        if (settings.requiresApiCredentials && (settings.apiKey.isBlank() || settings.model.isBlank())) {
-            error("请先配置 API Key 和模型")
-        }
+        val issue = configurationIssue(settings)
+        check(issue == null) { checkNotNull(issue) }
         val alreadyRunning = isRunning
         val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
             (if (projectionData == null) 0 else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         startForeground(NOTIFICATION_ID, notification("正在启动屏幕翻译"), type)
+        translationSessionOwner.takeOver(this, ::stopForModeSwitch)
 
         capture?.close()
         capture = null
@@ -141,8 +155,10 @@ class TranslationService : Service(), OverlayController.Callbacks {
         }
         invalidatePage(dropFrame = true)
         cache.clear()
-        if (projectionData == null) repository.captureAppPackage = null
-        config = settings.copy(captureAppPackage = repository.captureAppPackage)
+        isAppCapture = projectionData != null
+        repository.captureAppPackage = null
+        config = settings.copy(captureAppPackage = null)
+        translationIssue = null
         targetVisible = projectionData == null
         manualRequested = projectionData != null && !config.autoTranslate
         manualAfterFrame = cleanFrames
@@ -156,7 +172,8 @@ class TranslationService : Service(), OverlayController.Callbacks {
         capture = AccessibleCaptureSession(access, ::onFrame,
             { invalidatePage(dropFrame = true) },
             { message -> invalidatePage(dropFrame = true); setStatus(message) },
-            { failAndStop("随屏翻无障碍服务已断开，请重新开启") },
+            { failAndStop(if (ScreenAccessService.isEnabled(this)) "无障碍服务已断开，请等待 Android 重新连接后重试。"
+                else "无障碍服务已关闭，请在系统设置中授权。") },
             shouldInvalidateOnTargetScroll = { NormalizedCaptureRegion.decode(config.region) == null },
             onOcclusionChanged = overlays::setCaptureOcclusion,
             onFrameOcclusion = { frameOcclusion = it },
@@ -173,8 +190,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
             })
         isRunning = true
         capture!!.start()
-        stopService(Intent(this, VoiceTranslationService::class.java))
-        setStatus(if (binding == null) "请打开要翻译的应用" else "正在打开系统选择的应用")
+        setStatus(if (binding == null) "全屏模式已开启 · 跟随当前画面" else "应用模式 · 正在打开系统选择的应用")
         if (binding != null) scope.launch {
             kotlinx.coroutines.delay(5_000)
             if (appProjection === projected && binding.packageName == null) {
@@ -200,10 +216,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                 }
             },
             onStopped = {
-                if (appProjection === projection) {
-                    if (VoiceTranslationService.running) stopSelf()
-                    else failAndStop("应用共享已结束，已停止屏幕翻译。")
-                }
+                if (appProjection === projection) failAndStop("应用共享已结束，已停止屏幕翻译。")
             })
         appProjection = projection
         projection.start()
@@ -221,7 +234,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
         cleanFrames++
         lastBitmap?.recycle()
         lastBitmap = bitmap
-        if (!config.autoTranslate || NormalizedCaptureRegion.decode(config.region) == null) {
+        if (translationIssue == null && (!config.autoTranslate || NormalizedCaptureRegion.decode(config.region) == null)) {
             val frameAt = SystemClock.elapsedRealtime()
             if (gate.observe(FrameAnalysis.sample(bitmap, config.region, frameOcclusion), frameAt)) {
                 request?.cancel(); request = null
@@ -235,22 +248,41 @@ class TranslationService : Service(), OverlayController.Callbacks {
         tick()
     }
 
+    private fun configurationIssue(settings: AppSettings): String? =
+        translationConfigurationIssue(settings, client::configurationIssue) {
+            HunyuanModel.supportedDevice && HunyuanModel(this).installed
+        }
+
+    private fun reloadSettings() {
+        val updated = repository.load()
+        val issue = configurationIssue(updated)
+        val change = ScreenSettingsChange.between(config, updated, translationIssue != issue)
+        val leavingFirefox = config.translationMode == TranslationMode.FIREFOX && updated.translationMode != TranslationMode.FIREFOX
+        config = updated
+        translationIssue = issue
+        if (change.resetTranslation) {
+            if (!config.autoTranslate && manualTranslationRunning) manualRequested = true
+            invalidatePage(dropFrame = change.regionChanged)
+            if (manualRequested) manualAfterFrame = cleanFrames
+            if (leavingFirefox) offlineClient.close()
+            if (change.resetCache) cache.clear()
+            setStatus(readyStatus())
+        }
+        overlays.refreshSettings()
+    }
+
+    private fun readyStatus(): String = when {
+        pausedForSettings -> "设置界面暂停识别 · 请返回目标应用"
+        !targetVisible -> "应用模式已暂停 · 返回所选应用后继续"
+        translationIssue != null -> "翻译已暂停 · $translationIssue"
+        config.autoTranslate -> "自动翻译已开启"
+        else -> "手动模式 · 点小球翻译"
+    }
+
     private fun tick() {
         if (destroyed || !isRunning || panelOpen || !targetVisible) return
-        if (pauseForSettings()) return
+        if (pauseForSettings() || translationIssue != null) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastSettingsRead > 1000) {
-            lastSettingsRead = now
-            val updated = repository.load()
-            if (updated != config) {
-                if (updated.translationMode != config.translationMode) offlineClient.close()
-                val captureChanged = updated.region != config.region || updated.captureAppPackage != config.captureAppPackage
-                config = updated
-                cache.clear()
-                invalidatePage(dropFrame = captureChanged)
-                setStatus(if (config.autoTranslate) "自动翻译已开启" else "手动模式 · 点小球翻译")
-            }
-        }
         val bitmap = lastBitmap ?: return
         val selectedRegion = NormalizedCaptureRegion.decode(config.region)
         if (config.autoTranslate && selectedRegion != null && !manualRequested) {
@@ -291,7 +323,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                     snapshot.recycle()
                 }
                 ensureActive()
-                if (config != settings || panelOpen || !targetVisible || destroyed) return@launch
+                if (panelOpen || !targetVisible || destroyed) return@launch
                 val ocrMs = SystemClock.elapsedRealtime() - started
                 when (regionText.observe(blocks.map { it.text })) {
                     RegionTextGate.Change.SAME -> {
@@ -340,10 +372,6 @@ class TranslationService : Service(), OverlayController.Callbacks {
         val generation = gate.generation
         request = scope.launch {
             try {
-                if (settings.requiresApiCredentials && (settings.apiKey.isBlank() || settings.model.isBlank())) {
-                    setStatus("请在设置中填写 API Key 并选择模型")
-                    return@launch
-                }
                 setStatus(if (priorOcrMs == null) "正在识别文字…" else "正在翻译选区文字…")
                 recognizedBlocks = 0
                 translatedBlocks = 0
@@ -363,7 +391,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
                     },
                 ) { progress ->
                     ensureActive()
-                    if (gate.generation != generation || config != settings || !targetVisible || destroyed) {
+                    if (gate.generation != generation || !targetVisible || destroyed) {
                         throw CancellationException("Page is no longer current")
                     }
                     val translated = progress.blocks.map { it.copy(targetLanguageTag = LanguageCatalog.tagFor(settings.targetLanguage)) }
@@ -424,8 +452,8 @@ class TranslationService : Service(), OverlayController.Callbacks {
         }
         if (pausedForSettings) {
             pausedForSettings = false
-            lastSettingsRead = 0L
             gate.reset()
+            setStatus(readyStatus())
         }
         return false
     }
@@ -443,6 +471,10 @@ class TranslationService : Service(), OverlayController.Callbacks {
     }
 
     override fun translateOnce() {
+        if (translationIssue != null) {
+            setStatus(readyStatus())
+            return
+        }
         if (::overlays.isInitialized) overlays.showTranslation()
         request?.cancel(); request = null
         regionScan?.cancel()
@@ -457,16 +489,15 @@ class TranslationService : Service(), OverlayController.Callbacks {
     override fun toggleAuto() {
         val enabled = !config.autoTranslate
         repository.setAutoTranslate(enabled)
-        config = config.copy(autoTranslate = enabled)
-        invalidatePage()
-        setStatus(if (enabled) "自动翻译已开启" else "自动翻译已暂停 · 可手动翻译")
+        reloadSettings()
+        if (!enabled && translationIssue == null) setStatus("自动翻译已暂停 · 可手动翻译")
     }
 
     override fun onRegionSelected(region: NormalizedCaptureRegion?) {
         if (destroyed) return
         val mode = region?.encode() ?: "full"
         repository.captureRegion = mode
-        config = config.copy(region = mode)
+        reloadSettings()
         invalidatePage(dropFrame = true)
         manualRequested = region != null && !config.autoTranslate
         manualAfterFrame = cleanFrames
@@ -477,13 +508,21 @@ class TranslationService : Service(), OverlayController.Callbacks {
             else -> "可手动翻译"
         }
         if (region != null) overlays.showTranslation()
-        setStatus("已切换为${captureRegionLabel(mode)} · $state")
+        setStatus(if (translationIssue == null) "已切换为${captureRegionLabel(mode)} · $state" else readyStatus())
     }
 
-    override fun onCaptureAppSelected(packageName: String?) {
-        if (destroyed || packageName != null) return
+    override fun switchToFullCapture() {
+        if (destroyed || !isAppCapture) return
         runCatching { startCapture(null) }.onFailure { failAndStop("无法切换到全屏模式，请重新开启翻译。") }
     }
+
+    override fun captureModeLabel(): String = when {
+        !isAppCapture -> "全屏模式"
+        config.captureAppPackage == null -> "应用模式 · 正在定位"
+        else -> com.screentranslator.app.ui.CaptureAppPicker.modeLabel(this, config.captureAppPackage)
+    }
+
+    override fun isAppMode(): Boolean = isAppCapture
 
     override fun openAppCapturePicker() {
         startActivity(Intent(this, MainActivity::class.java).setAction(MainActivity.ACTION_REQUEST_APP_CAPTURE)
@@ -502,7 +541,7 @@ class TranslationService : Service(), OverlayController.Callbacks {
         if (NormalizedCaptureRegion.decode(config.region) != null) return
         // Only the initial outside DOWN is delivered; subsequent clean frames decide stability.
         invalidatePage()
-        setStatus(if (config.autoTranslate) "画面操作中，停止后自动翻译" else "手动模式 · 点小球翻译")
+        setStatus(if (config.autoTranslate && translationIssue == null) "画面操作中，停止后自动翻译" else readyStatus())
     }
 
     override fun onPanelChanged(open: Boolean) {
@@ -571,24 +610,37 @@ class TranslationService : Service(), OverlayController.Callbacks {
         overlays.onConfigurationChanged()
     }
 
-    override fun onDestroy() {
+    private fun stopForModeSwitch() {
+        closeCapture()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun closeCapture() {
+        if (destroyed) return
         destroyed = true
         isRunning = false
+        isAppCapture = false
         statusText = "未开启"
         capture?.close(); capture = null
         appProjection?.close(); appProjection = null
+        repository.captureAppPackage = null
         request?.cancel()
         regionScan?.cancel()
         scope.cancel()
-        offlineClient.close()
         lastBitmap?.recycle(); lastBitmap = null
         cache.clear()
-        if ((restoreStandby || VoiceTranslationService.running) && !MainActivity.isSettingsVisible) {
-            BubbleService.show(this)
-        }
         if (::overlays.isInitialized) overlays.detach()
+    }
+
+    override fun onDestroy() {
+        val wasOwner = translationSessionOwner.release(this)
+        closeCapture()
+        offlineClient.close()
+        if (wasOwner && restoreStandby && !MainActivity.isSettingsVisible) BubbleService.show(this)
         // Wait for any non-cancellable ML Kit operation before closing its recognizer.
         CoroutineScope(Dispatchers.Main).launch { ocr.close() }
+        unregisterReceiver(settingsChanges)
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -605,6 +657,8 @@ class TranslationService : Service(), OverlayController.Callbacks {
         private const val CHANNEL = "screen_translation"
         private const val NOTIFICATION_ID = 1001
         @Volatile var isRunning: Boolean = false
+            private set
+        @Volatile var isAppCapture: Boolean = false
             private set
         @Volatile var statusText: String = "未开启"
             private set

@@ -112,13 +112,14 @@ class BlackPanelCompositionTest {
             }
 
             repository.blackPanelEmbedding = false
+            overlay.refreshSettings()
             overlay.show(captions, screen.width(), screen.height(), crop)
             val inPlaceStatuses = layer.lastRenderingStatuses
             assertTrue("The fixture also exercises in-place text rendering", inPlaceStatuses.any { it.isDisplayed })
             val inPlace = capture(layer)
             try {
                 repository.blackPanelEmbedding = true
-                overlay.show(captions, screen.width(), screen.height(), crop)
+                overlay.refreshSettings()
                 val blackStatuses = layer.lastRenderingStatuses
                 assertEquals(captions.size, blackStatuses.size)
                 assertTrue("Some captions still have room to show", blackStatuses.any { it.isDisplayed })
@@ -141,7 +142,7 @@ class BlackPanelCompositionTest {
                 }
 
                 repository.blackPanelEmbedding = false
-                overlay.show(captions, screen.width(), screen.height(), crop)
+                overlay.refreshSettings()
                 assertEquals(inPlaceStatuses, layer.lastRenderingStatuses)
                 val restored = capture(layer)
                 try {

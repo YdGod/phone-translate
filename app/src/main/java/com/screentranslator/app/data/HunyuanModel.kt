@@ -1,6 +1,7 @@
 package com.screentranslator.app.data
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import java.io.File
@@ -69,6 +70,7 @@ internal class HunyuanModel(context: Context) {
             rewriteTypeTags(temporary, tag)
             currentCoroutineContext().ensureActive()
             Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            app.sendBroadcast(Intent(SettingsRepository.ACTION_SETTINGS_CHANGED).setPackage(app.packageName))
         } finally {
             temporary.delete()
         }

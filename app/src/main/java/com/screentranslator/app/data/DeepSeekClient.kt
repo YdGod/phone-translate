@@ -74,6 +74,16 @@ class DeepSeekClient(client: OkHttpClient = OkHttpClient()) {
         models.values.toList()
     }
 
+    internal fun configurationIssue(settings: AppSettings): String? = try {
+        apiRoot(settings.baseUrl)
+        credential(settings.apiKey)
+        translationModel(settings)
+        translationTarget(settings)
+        null
+    } catch (error: TranslationApiException) {
+        error.message
+    }
+
     suspend fun translate(settings: AppSettings, texts: List<String>): List<String> =
         translateIncrementally(settings, texts) { }
 
@@ -91,15 +101,8 @@ class DeepSeekClient(client: OkHttpClient = OkHttpClient()) {
         if (texts.none { it.isNotBlank() }) return@withContext texts.toList()
         val root = apiRoot(settings.baseUrl)
         val key = credential(settings.apiKey)
-        val model = settings.model.trim()
-        if (model.isEmpty()) throw TranslationApiException("请先选择或填写翻译模型。")
-        if (model.length > 256 || model.any { it.isISOControl() }) {
-            throw TranslationApiException("模型 ID 格式不正确，请重新选择或填写。")
-        }
-        val targetLanguage = settings.targetLanguage.trim()
-        if (targetLanguage.isBlank() || targetLanguage.length > 80 || targetLanguage.any { it.isISOControl() }) {
-            throw TranslationApiException("请填写有效的目标语言。")
-        }
+        val model = translationModel(settings)
+        val targetLanguage = translationTarget(settings)
         val workBackground = normalizeWorkBackground(settings.workBackground)
         if (texts.size > 200 || texts.sumOf { it.length.toLong() } > 40_000L || texts.any { it.length > MAX_BATCH_CHARS }) {
             throw TranslationApiException("当前画面文字过多，请缩小翻译区域后重试。")
@@ -297,6 +300,23 @@ class DeepSeekClient(client: OkHttpClient = OkHttpClient()) {
         } catch (_: JSONException) {
             throw TranslationApiException("接口未返回有效 JSON，请确认填写的是 API 根地址。")
         }
+    }
+
+    private fun translationModel(settings: AppSettings): String {
+        val model = settings.model.trim()
+        if (model.isEmpty()) throw TranslationApiException("请先选择或填写翻译模型。")
+        if (model.length > 256 || model.any { it.isISOControl() }) {
+            throw TranslationApiException("模型 ID 格式不正确，请重新选择或填写。")
+        }
+        return model
+    }
+
+    private fun translationTarget(settings: AppSettings): String {
+        val target = settings.targetLanguage.trim()
+        if (target.isBlank() || target.length > 80 || target.any { it.isISOControl() }) {
+            throw TranslationApiException("请填写有效的目标语言。")
+        }
+        return target
     }
 
     private fun credential(value: String): String {
