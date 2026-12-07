@@ -1,6 +1,9 @@
 package com.screentranslator.app.voice
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
@@ -11,16 +14,49 @@ import android.os.Process
 
 internal const val SPEECH_SAMPLE_RATE = 16_000
 
-@SuppressLint("MissingPermission") // The setup activity and service both check RECORD_AUDIO.
-internal fun openVoiceRecorder(projection: MediaProjection?): AudioRecord {
-    val playback = projection?.let {
+internal data class VoicePlaybackTarget(val packageName: String, val uid: Int, val label: String)
+
+/** Resolve the package independently of any UI selection or projection result. */
+@Suppress("DEPRECATION") // A declared sharedUserId cannot be isolated by Android's UID-based audio capture.
+internal fun resolveVoicePlaybackTarget(context: Context, playbackPackage: String?, hasConsent: Boolean): VoicePlaybackTarget? {
+    if (playbackPackage == null) return null // Full playback or microphone, determined by consent.
+    check(hasConsent) { "请重新授权所选应用的播放声音。" }
+    check(playbackPackage.isNotBlank()) { "请选择要听取声音的应用。" }
+    check(playbackPackage != context.packageName) { "无法听取随屏翻自身的播放声音。" }
+    val manager = context.packageManager
+    val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(playbackPackage)
+    val missing = "所选应用不可用，请重新选择。"
+    check(manager.queryIntentActivities(launcher, 0).any { it.activityInfo?.packageName == playbackPackage }) { missing }
+    val info = try { manager.getPackageInfo(playbackPackage, 0) }
+        catch (_: PackageManager.NameNotFoundException) { error(missing) }
+    val application = checkNotNull(info.applicationInfo) { missing }
+    val uid = application.uid
+    check(uid >= 0 && application.enabled) { missing }
+    check(uid != Process.myUid()) { "无法听取随屏翻自身的播放声音。" }
+    check(info.sharedUserId == null && manager.getPackagesForUid(uid)?.any { it != playbackPackage } != true) {
+        "所选应用共享系统 UID，无法仅听取此应用的声音。"
+    }
+    return VoicePlaybackTarget(playbackPackage, uid, application.loadLabel(manager).toString().ifBlank { playbackPackage })
+}
+
+internal fun voicePlaybackConfiguration(projection: MediaProjection?, targetUid: Int?): AudioPlaybackCaptureConfiguration? {
+    require(targetUid == null || (projection != null && targetUid >= 0 && targetUid != Process.myUid()))
+    return projection?.let {
         AudioPlaybackCaptureConfiguration.Builder(it)
             .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
             .addMatchingUsage(AudioAttributes.USAGE_GAME)
             .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-            .excludeUid(Process.myUid())
+            .apply {
+                // Matching and excluding UIDs are mutually exclusive in Android's audio policy.
+                if (targetUid == null) excludeUid(Process.myUid()) else addMatchingUid(targetUid)
+            }
             .build()
     }
+}
+
+@SuppressLint("MissingPermission") // The setup activity and service both check RECORD_AUDIO.
+internal fun openVoiceRecorder(projection: MediaProjection?, targetUid: Int?): AudioRecord {
+    val playback = voicePlaybackConfiguration(projection, targetUid)
     for (sampleRate in listOf(SPEECH_SAMPLE_RATE, 48_000, 44_100)) {
         val format = AudioFormat.Builder().setSampleRate(sampleRate)
             .setChannelMask(AudioFormat.CHANNEL_IN_MONO)

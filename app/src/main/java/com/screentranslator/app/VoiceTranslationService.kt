@@ -37,11 +37,13 @@ import com.screentranslator.app.voice.SpeechLanguage
 import com.screentranslator.app.voice.SpeechModels
 import com.screentranslator.app.voice.SpeechRecognizerSession
 import com.screentranslator.app.voice.VoicePcmDownsampler
+import com.screentranslator.app.voice.VoicePlaybackTarget
 import com.screentranslator.app.voice.VoiceSoundWindow
 import com.screentranslator.app.voice.VoiceSubtitleOverlay
 import com.screentranslator.app.voice.VoiceSubtitleSilenceMillis
 import com.screentranslator.app.voice.VoiceTranslationSettings
 import com.screentranslator.app.voice.openVoiceRecorder
+import com.screentranslator.app.voice.resolveVoicePlaybackTarget
 import com.screentranslator.app.voice.voiceSubtitlePages
 import com.screentranslator.app.voice.voiceSubtitleReadingMillis
 import java.io.File
@@ -78,6 +80,7 @@ class VoiceTranslationService : Service() {
     private var worker: Job? = null
     private var recorder: AudioRecord? = null
     private var projection: MediaProjection? = null
+    private var playbackTarget: VoicePlaybackTarget? = null
     private var subtitles: VoiceSubtitleOverlay? = null
     private var lastTranslationNoticeAt: Long? = null
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -99,6 +102,7 @@ class VoiceTranslationService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            closeRecording()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -110,6 +114,12 @@ class VoiceTranslationService : Service() {
         }
         try {
             val language = checkNotNull(SpeechLanguage.fromCode(intent.getStringExtra(EXTRA_LANGUAGE))) { "请选择听取语言。" }
+            val consent = intent.getParcelableExtra(EXTRA_PROJECTION, Intent::class.java)
+            val requestedPackage = if (intent.hasExtra(EXTRA_PLAYBACK_PACKAGE)) {
+                checkNotNull(intent.getStringExtra(EXTRA_PLAYBACK_PACKAGE)) { "请选择要听取声音的应用。" }
+            } else null
+            val selectedTarget = resolveVoicePlaybackTarget(this, requestedPackage, consent != null)
+            playbackTarget = selectedTarget
             check(Process.is64Bit()) { "语音翻译需要 64 位 Android 设备。" }
             check(Settings.canDrawOverlays(this)) { "请先允许悬浮窗，以显示语音字幕。" }
             check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -120,10 +130,9 @@ class VoiceTranslationService : Service() {
             val settings = resolveTranslation(language, repository.load())
             settings.issue?.let { error(it) }
 
-            val consent = intent.getParcelableExtra(EXTRA_PROJECTION, Intent::class.java)
             val type = if (consent == null) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            val preparing = "正在加载${language.label}语音模型…"
+            val preparing = "正在加载${language.label}语音模型…" + targetStatusSuffix()
             startForeground(NOTIFICATION_ID, notification(preparing), type)
             translationSessionOwner.takeOver(this, ::stopForModeSwitch)
             if (consent != null) {
@@ -132,11 +141,14 @@ class VoiceTranslationService : Service() {
                 projection = media
                 media.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
             }
+            // Freeze both the projection and target for this session; settings reloads only change translation.
+            val sessionProjection = projection
+            if (closed) return START_NOT_STICKY
             running = true
             publishStatus(preparing)
             worker = scope.launch {
                 try {
-                    runSession(language, settings, models.modelDirectory(language), projection)
+                    runSession(language, settings, models.modelDirectory(language), sessionProjection, selectedTarget)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: LinkageError) {
@@ -158,7 +170,7 @@ class VoiceTranslationService : Service() {
         }
 
     private suspend fun runSession(language: SpeechLanguage, initial: VoiceTranslationSettings,
-                                   model: File, mediaProjection: MediaProjection?) = coroutineScope {
+                                   model: File, mediaProjection: MediaProjection?, target: VoicePlaybackTarget?) = coroutineScope {
         val sound = VoiceSoundWindow()
         // Neither slow translation nor reading time should stop capture or create a growing backlog.
         val pending = Channel<VoiceLine>(4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -231,9 +243,16 @@ class VoiceTranslationService : Service() {
             withContext(Dispatchers.IO) {
                 SpeechRecognizerSession.open(language, model).use { recognizer ->
                     currentCoroutineContext().ensureActive()
-                    val audio = openVoiceRecorder(mediaProjection)
+                    // Model loading can take time. Do not record a stale/reassigned target UID.
+                    if (target != null) {
+                        check(resolveVoicePlaybackTarget(this@VoiceTranslationService, target.packageName, mediaProjection != null)?.uid == target.uid)
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val audio = openVoiceRecorder(mediaProjection, target?.uid)
                     try {
                         withContext(Dispatchers.Main.immediate) {
+                            currentCoroutineContext().ensureActive()
+                            check(!closed && projection === mediaProjection)
                             recorder = audio
                             startRecording(audio, language, checkNotNull(translation.settings))
                             val now = SystemClock.elapsedRealtime()
@@ -299,8 +318,10 @@ class VoiceTranslationService : Service() {
         }
     }
 
+    private fun targetStatusSuffix(): String = playbackTarget?.let { " · 仅听取 ${it.label}（${it.packageName}）" }.orEmpty()
+
     private fun listeningMessage(language: SpeechLanguage, config: VoiceTranslationSettings): String =
-        config.issue?.let { "正在听取${language.label} · 仅显示原文：$it" } ?: "正在听取${language.label}…"
+        ("正在听取${language.label}" + targetStatusSuffix() + (config.issue?.let { " · 仅显示原文：$it" } ?: "…"))
 
     private suspend fun translateSpeech(language: SpeechLanguage, config: VoiceTranslationSettings,
                                         pending: ReceiveChannel<VoiceLine>, translated: SendChannel<VoiceLine>,
@@ -380,6 +401,9 @@ class VoiceTranslationService : Service() {
     }
 
     private fun stopWithNotice(message: String) {
+        if (closed) return
+        // In particular, a revoked projection must cancel model startup/recorder handoff immediately.
+        closeRecording()
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         stopSelf()
     }
@@ -402,6 +426,8 @@ class VoiceTranslationService : Service() {
         closed = true
         listening = false
         running = false
+        playbackTarget = null
+        onSettingsChanged = null
         scope.cancel()
         runCatching { recorder?.stop() } // Unblock the audio thread, which owns release().
         val media = projection
@@ -433,6 +459,7 @@ class VoiceTranslationService : Service() {
         private const val ACTION_STOP = "com.screentranslator.app.STOP_VOICE"
         private const val EXTRA_LANGUAGE = "voice_language"
         private const val EXTRA_PROJECTION = "voice_projection"
+        private const val EXTRA_PLAYBACK_PACKAGE = "voice_playback_package"
         private const val CHANNEL = "voice_translation"
         private const val NOTIFICATION_ID = 1003
         private const val CAPTION_CHECK_INTERVAL = 150L
@@ -444,9 +471,12 @@ class VoiceTranslationService : Service() {
         @Volatile var statusText = "未开启"
             private set
 
-        fun startIntent(context: Context, language: SpeechLanguage, projectionResult: Intent? = null): Intent =
+        fun startIntent(context: Context, language: SpeechLanguage, projectionResult: Intent? = null,
+                        playbackPackage: String? = null): Intent =
             Intent(context, VoiceTranslationService::class.java).setAction(ACTION_START)
-                .putExtra(EXTRA_LANGUAGE, language.code).putExtra(EXTRA_PROJECTION, projectionResult)
+                .putExtra(EXTRA_LANGUAGE, language.code).putExtra(EXTRA_PROJECTION, projectionResult).apply {
+                    if (playbackPackage != null) putExtra(EXTRA_PLAYBACK_PACKAGE, playbackPackage)
+                }
     }
 }
 

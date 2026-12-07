@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -37,6 +38,7 @@ import com.screentranslator.app.voice.SpeechLanguage
 import com.screentranslator.app.voice.SpeechModelProgress
 import com.screentranslator.app.voice.SpeechModelStage
 import com.screentranslator.app.voice.SpeechModels
+import java.text.Collator
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -49,7 +51,12 @@ import kotlinx.coroutines.launch
 
 /** Chooses a local recognizer and grants the capture permissions for one voice session. */
 class VoiceSetupActivity : Activity() {
-    private enum class SoundSource(val label: String) { MICROPHONE("麦克风"), PLAYBACK("应用播放声音") }
+    private enum class SoundSource(val label: String) {
+        MICROPHONE("麦克风"), PLAYBACK("应用播放声音"), SINGLE_APP("仅听取单个应用"),
+    }
+    private data class PlaybackApp(val component: ComponentName, val label: String) {
+        val packageName: String get() = component.packageName
+    }
     private enum class StartStep {
         NONE, START_WHEN_VISIBLE, NEEDS_SETTINGS, EDIT_SETTINGS, EDIT_SETTINGS_TO_START,
         OVERLAY, RECORD_AUDIO, PROJECTION, SERVICE,
@@ -69,12 +76,16 @@ class VoiceSetupActivity : Activity() {
     private lateinit var modelAction: Button
     private lateinit var modelProgress: ProgressBar
     private lateinit var sourceHint: TextView
+    private lateinit var playbackAppAction: Button
     private lateinit var targetStatus: TextView
     private lateinit var settingsAction: Button
     private lateinit var sessionStatus: TextView
     private lateinit var start: Button
     private var language = SpeechLanguage.EN
     private var soundSource = SoundSource.MICROPHONE
+    private var playbackPackage: String? = null
+    // Bind the grant and subsequent launch to the explicit package at request time.
+    private var requestedPlaybackPackage: String? = null
     private var settings: AppSettings? = null
     private var step = StartStep.NONE
     private var resumed = false
@@ -112,12 +123,14 @@ class VoiceSetupActivity : Activity() {
         val savedSource = savedInstanceState?.getString("source") ?: preferences.getString("source", null)
         soundSource = SoundSource.entries.firstOrNull { it.name == savedSource }
             ?: SoundSource.MICROPHONE
+        playbackPackage = savedInstanceState?.getString(PLAYBACK_PACKAGE_KEY) ?: preferences.getString(PLAYBACK_PACKAGE_KEY, null)
+        requestedPlaybackPackage = savedInstanceState?.getString("requested_playback_package")
         step = StartStep.entries.firstOrNull { it.name == savedInstanceState?.getString("step") } ?: StartStep.NONE
         readStartRequest(intent)
         if (savedInstanceState?.getBoolean("download_in_progress") == true) downloadStatus = "模型准备已暂停，可以继续。"
         window.setDecorFitsSystemWindows(false)
         buildUi()
-        // The system picker may open the chosen app before it delivers its authorization result.
+        // Authorization may return while setup has paused; observe startup until it finishes.
         registerReceiver(voiceStatus, IntentFilter(VoiceTranslationService.ACTION_STATUS_CHANGED).apply {
             addAction(SettingsRepository.ACTION_SETTINGS_CHANGED)
         }, Context.RECEIVER_NOT_EXPORTED)
@@ -130,7 +143,7 @@ class VoiceSetupActivity : Activity() {
         if (step == StartStep.SERVICE) {
             if (VoiceTranslationService.listening) {
                 leaveForCaption()
-                return
+                if (isFinishing) return
             }
             if (!VoiceTranslationService.running) {
                 start.removeCallbacks(startTimeout)
@@ -152,6 +165,8 @@ class VoiceSetupActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("language", language.code)
         outState.putString("source", soundSource.name)
+        outState.putString(PLAYBACK_PACKAGE_KEY, playbackPackage)
+        outState.putString("requested_playback_package", requestedPlaybackPackage)
         outState.putString("step", step.name)
         outState.putBoolean("download_in_progress", downloadJob != null)
         super.onSaveInstanceState(outState)
@@ -237,6 +252,8 @@ class VoiceSetupActivity : Activity() {
             sourceButtons[source] = choice
             sourceCard.addView(choice, layout(top = 8))
         }
+        playbackAppAction = button("选择应用") { choosePlaybackApp() }
+        sourceCard.addView(playbackAppAction, layout(top = 8))
         sourceHint = label("", 13f)
         sourceCard.addView(sourceHint, layout(top = 8))
 
@@ -255,6 +272,72 @@ class VoiceSetupActivity : Activity() {
             else beginStart()
         }
         content.addView(start, layout())
+    }
+
+    private fun launcherIntent(targetPackage: String? = null) = Intent(Intent.ACTION_MAIN)
+        .addCategory(Intent.CATEGORY_LAUNCHER).setPackage(targetPackage)
+
+    private fun playbackApps(targetPackage: String? = null): List<PlaybackApp> {
+        if (targetPackage != null && (targetPackage.isBlank() || targetPackage == packageName)) return emptyList()
+        val flags = PackageManager.ResolveInfoFlags.of(0L)
+        val candidates = try {
+            packageManager.queryIntentActivities(launcherIntent(targetPackage), flags)
+        } catch (_: SecurityException) {
+            return emptyList()
+        }
+        return candidates.asSequence().mapNotNull { match ->
+            val activity = match.activityInfo ?: return@mapNotNull null
+            val pkg = activity.packageName ?: return@mapNotNull null
+            val name = activity.name ?: return@mapNotNull null
+            if (pkg == packageName || (targetPackage != null && pkg != targetPackage) || !activity.exported || !activity.enabled) {
+                return@mapNotNull null
+            }
+            // AudioPlaybackCapture matches UIDs. Shared-UID apps cannot be isolated to a package.
+            val valid = try {
+                val info = packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+                val app = info.applicationInfo
+                info.sharedUserId == null && app != null && app.enabled && app.uid > 0 && app.uid != applicationInfo.uid
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+            if (!valid) return@mapNotNull null
+            PlaybackApp(ComponentName(pkg, name), activity.applicationInfo?.loadLabel(packageManager)
+                ?.toString()?.takeIf { it.isNotBlank() } ?: pkg)
+        }.distinctBy { it.packageName }.toList()
+    }
+
+    private fun selectedPlaybackApp() = playbackPackage?.let { playbackApps(it).firstOrNull() }
+
+    private fun choosePlaybackApp() {
+        if (!isSetupEditable() || VoiceTranslationService.running || soundSource != SoundSource.SINGLE_APP) return
+        val collator = Collator.getInstance()
+        val apps = playbackApps().sortedWith { first, second ->
+            collator.compare(first.label, second.label).takeUnless { it == 0 }
+                ?: first.packageName.compareTo(second.packageName)
+        }
+        if (apps.isEmpty()) {
+            showStartError("未找到可单独听取的应用。")
+            return
+        }
+        val entries = apps.map { "${it.label}\n${it.packageName}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择要听取的应用")
+            .setSingleChoiceItems(entries, apps.indexOfFirst { it.packageName == playbackPackage }) { dialog, index ->
+                dialog.dismiss()
+                val pkg = apps[index].packageName
+                if (playbackApps(pkg).isEmpty()) {
+                    showStartError("此应用已不可用，请另选一个应用。")
+                    return@setSingleChoiceItems
+                }
+                playbackPackage = pkg
+                preferences.edit().putString(PLAYBACK_PACKAGE_KEY, pkg).apply()
+                startError = null
+                refresh()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun selectLanguage(option: SpeechLanguage) {
@@ -322,8 +405,21 @@ class VoiceSetupActivity : Activity() {
         val editable = !running && speechSupported && isSetupEditable() && downloadJob == null
         languageButtons.forEach { (option, view) -> updateChoice(view, option == language, editable) }
         sourceButtons.forEach { (option, view) -> updateChoice(view, option == soundSource, editable) }
-        sourceHint.text = if (soundSource == SoundSource.PLAYBACK) "通过系统共享授权听取允许录制的应用播放声音。"
-            else "听取手机周围的声音。"
+        val singleApp = soundSource == SoundSource.SINGLE_APP
+        val targetApp = if (singleApp) selectedPlaybackApp() else null
+        playbackAppAction.visibility = if (singleApp) View.VISIBLE else View.GONE
+        playbackAppAction.isEnabled = editable && singleApp
+        playbackAppAction.text = targetApp?.let { "已选：${it.label}（更换）" } ?: "选择应用"
+        sourceHint.text = when (soundSource) {
+            SoundSource.MICROPHONE -> "听取手机周围的声音。"
+            SoundSource.PLAYBACK -> "通过系统共享授权听取允许录制的应用播放声音。"
+            SoundSource.SINGLE_APP -> buildString {
+                if (targetApp == null) {
+                    append(if (playbackPackage == null) "请先选择一个应用。" else "上次选择的应用已不可用，请重新选择。")
+                }
+                append("系统可能显示“共享整个屏幕”，但本功能不录制屏幕，只听取所选应用允许录制的播放声音。")
+            }
+        }
         renderModel()
         val config = settings
         val issue = settingsIssue()
@@ -343,7 +439,7 @@ class VoiceSetupActivity : Activity() {
         sessionStatus.visibility = if (sessionStatus.text.isEmpty()) View.GONE else View.VISIBLE
         sessionStatus.setTextColor(if (startError != null && !running) appearance.danger else appearance.secondary)
         start.text = if (running) "结束语音翻译" else "开始语音翻译"
-        start.isEnabled = running || (editable && models.isInstalled(language))
+        start.isEnabled = running || (editable && models.isInstalled(language) && (!singleApp || targetApp != null))
     }
 
     private fun renderModel() {
@@ -422,6 +518,10 @@ class VoiceSetupActivity : Activity() {
 
     private fun continueWhenVisible() {
         if (!hasVisibleWindow()) return
+        if (step == StartStep.SERVICE && VoiceTranslationService.listening) {
+            leaveForCaption()
+            return
+        }
         if (step != StartStep.START_WHEN_VISIBLE) return
         step = StartStep.NONE
         if (!speechSupported || VoiceTranslationService.running || downloadJob != null || !models.isInstalled(language)) {
@@ -449,6 +549,10 @@ class VoiceSetupActivity : Activity() {
 
     private fun beginStart() {
         if (!isSetupEditable() || !hasVisibleWindow() || downloadJob != null || !models.isInstalled(language)) return
+        if (soundSource == SoundSource.SINGLE_APP && selectedPlaybackApp() == null) {
+            choosePlaybackApp()
+            return
+        }
         settingsIssue()?.let { issue -> openSettings(issue.servicePage, continueStart = true); return }
         step = StartStep.NONE
         startError = null
@@ -483,12 +587,20 @@ class VoiceSetupActivity : Activity() {
             startVoice(null)
             return
         }
+        requestedPlaybackPackage = if (soundSource == SoundSource.SINGLE_APP) {
+            selectedPlaybackApp()?.packageName ?: run {
+                showStartError("所选应用不可用，请重新选择。")
+                return
+            }
+        } else null
         step = StartStep.PROJECTION
         refresh()
         runCatching {
             val projection = getSystemService(MediaProjectionManager::class.java)
-            Toast.makeText(this, "系统共享授权用来听取播放声音。", Toast.LENGTH_SHORT).show()
-            // Audio-only playback capture does not need an app selection or a VirtualDisplay.
+            val explanation = if (requestedPlaybackPackage != null) "系统共享授权仅用于所选应用的声音，不录制屏幕。"
+                else "系统共享授权用来听取播放声音。"
+            Toast.makeText(this, explanation, Toast.LENGTH_SHORT).show()
+            // Audio-only playback does not create a VirtualDisplay. The service filters by the chosen app's UID.
             val display = MediaProjectionConfig.createConfigForDefaultDisplay()
             startActivityForResult(projection.createScreenCaptureIntent(display), REQUEST_PROJECTION)
         }.onFailure { showStartError("未能打开系统播放声音授权，请重试。") }
@@ -513,7 +625,7 @@ class VoiceSetupActivity : Activity() {
                 } else showStartError("尚未开启悬浮窗权限，无法显示字幕。")
             }
             REQUEST_PROJECTION -> if (step == StartStep.PROJECTION) {
-                if (resultCode == RESULT_OK && data != null && soundSource == SoundSource.PLAYBACK) startVoice(data)
+                if (resultCode == RESULT_OK && data != null && soundSource != SoundSource.MICROPHONE) startVoice(data)
                 else showStartError("未授权听取播放声音。可重试，或切换为麦克风。")
             }
         }
@@ -543,12 +655,18 @@ class VoiceSetupActivity : Activity() {
 
     private fun startVoice(projectionResult: Intent?) {
         if (isFinishing || isDestroyed) return
-        val playback = soundSource == SoundSource.PLAYBACK
-        if (playback != (projectionResult != null)) {
+        val playback = soundSource != SoundSource.MICROPHONE
+        val targetPackage = requestedPlaybackPackage
+        if (playback != (projectionResult != null) || (soundSource == SoundSource.SINGLE_APP) != (targetPackage != null)) {
             showStartError("声音来源与授权不一致，请重新开始语音翻译。")
             return
         }
+        if (targetPackage != null && playbackApps(targetPackage).isEmpty()) {
+            showStartError("所选应用已不可用，请重新选择。")
+            return
+        }
         if (VoiceTranslationService.running) {
+            requestedPlaybackPackage = null // This authorization did not start the listening session.
             step = StartStep.SERVICE
             if (VoiceTranslationService.listening) leaveForCaption() else refresh()
             return
@@ -561,7 +679,7 @@ class VoiceSetupActivity : Activity() {
         step = StartStep.SERVICE
         refresh()
         runCatching {
-            startForegroundService(VoiceTranslationService.startIntent(this, language, projectionResult))
+            startForegroundService(VoiceTranslationService.startIntent(this, language, projectionResult, targetPackage))
             getSharedPreferences(BubbleService.FLOW_PREFERENCES, MODE_PRIVATE).edit()
                 .putBoolean(BubbleService.ENABLED_KEY, true).apply()
             start.postDelayed(startTimeout, 8_000L)
@@ -569,15 +687,32 @@ class VoiceSetupActivity : Activity() {
     }
 
     private fun leaveForCaption() {
+        if (isFinishing || isDestroyed) return
+        val targetPackage = requestedPlaybackPackage
+        // Do not foreground another app from the background. Wait for setup to regain focus.
+        if (targetPackage != null && !hasVisibleWindow()) return
         step = StartStep.NONE
+        requestedPlaybackPackage = null
         start.removeCallbacks(startTimeout)
-        if (hasVisibleWindow()) moveTaskToBack(true)
+        val opened = targetPackage?.let { pkg ->
+            playbackApps(pkg).firstOrNull()?.let { app ->
+                runCatching {
+                    startActivity(launcherIntent(pkg).setComponent(app.component)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+                }.isSuccess
+            } ?: false
+        } ?: false
+        if (targetPackage != null && !opened) {
+            Toast.makeText(this, "无法自动打开应用，请手动打开所选应用。", Toast.LENGTH_LONG).show()
+        }
+        if (!opened && hasVisibleWindow()) moveTaskToBack(true)
         finish()
     }
 
     private fun showStartError(message: String) {
         start.removeCallbacks(startTimeout)
         step = StartStep.NONE
+        requestedPlaybackPackage = null
         startError = message
         refresh()
     }
@@ -634,6 +769,7 @@ class VoiceSetupActivity : Activity() {
         private const val REQUEST_RECORDING = 2402
         private const val REQUEST_PROJECTION = 2403
         private const val REQUEST_SETTINGS = 2404
+        private const val PLAYBACK_PACKAGE_KEY = "playback_package"
         private const val EXTRA_START_IMMEDIATELY = "start_voice_immediately"
 
         internal fun launchIntent(context: Context, startImmediately: Boolean = false) = Intent(context, VoiceSetupActivity::class.java).apply {
